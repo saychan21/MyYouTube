@@ -17,7 +17,6 @@
       --accent-hover: #2563eb;
       --shorts: #f43f5e;
       --video: #10b981;
-      --warn: #f59e0b;
     }
 
     * { box-sizing: border-box; }
@@ -33,40 +32,48 @@
     .container {
       max-width: 1280px;
       margin: 0 auto;
-      padding: 28px 20px 60px;
+      padding: 24px 16px 60px;
     }
 
     .topbar {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      gap: 16px;
+      gap: 14px;
       flex-wrap: wrap;
-      padding-bottom: 20px;
+      padding-bottom: 18px;
       border-bottom: 1px solid var(--border);
-      margin-bottom: 24px;
+      margin-bottom: 22px;
     }
 
     .brand {
       display: flex;
       align-items: center;
-      gap: 12px;
+      gap: 10px;
     }
 
     .brand-badge {
       background: linear-gradient(135deg, #ef4444, #f97316);
       color: #fff;
       font-weight: 800;
-      font-size: 13px;
-      padding: 6px 10px;
+      font-size: 12px;
+      padding: 5px 9px;
       border-radius: 8px;
       letter-spacing: 0.4px;
+      white-space: nowrap;
     }
 
     h1 {
       margin: 0;
-      font-size: 22px;
+      font-size: 20px;
       font-weight: 700;
+    }
+
+    .auth-area {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
     }
 
     .user-pill {
@@ -75,15 +82,19 @@
       gap: 8px;
       background: var(--surface-2);
       border: 1px solid var(--border);
-      padding: 8px 14px;
+      padding: 8px 13px;
       border-radius: 999px;
       font-size: 13px;
       color: var(--muted);
+      max-width: 100%;
     }
 
     .user-pill strong {
       color: var(--text);
       font-weight: 600;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
 
     .hidden { display: none !important; }
@@ -93,11 +104,11 @@
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: 16px;
-      padding: 20px;
-      margin-bottom: 22px;
+      padding: 18px;
+      margin-bottom: 20px;
       display: grid;
       grid-template-columns: 1.3fr 1fr;
-      gap: 24px;
+      gap: 20px;
       align-items: center;
     }
 
@@ -110,7 +121,7 @@
       justify-content: space-between;
       align-items: baseline;
       margin-bottom: 10px;
-      gap: 12px;
+      gap: 10px;
       flex-wrap: wrap;
     }
 
@@ -151,6 +162,7 @@
       color: var(--muted);
       display: flex;
       justify-content: space-between;
+      align-items: center;
       flex-wrap: wrap;
       gap: 8px;
     }
@@ -175,8 +187,8 @@
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: 16px;
-      padding: 18px;
-      margin-bottom: 24px;
+      padding: 16px;
+      margin-bottom: 20px;
       display: flex;
       gap: 10px;
       flex-wrap: wrap;
@@ -184,19 +196,23 @@
     }
 
     input, select, button {
-      height: 42px;
+      height: 44px;
       border-radius: 10px;
       border: 1px solid var(--border);
       background: var(--surface-2);
       color: var(--text);
       font-size: 14px;
-      padding: 0 14px;
+      padding: 0 13px;
       outline: none;
     }
 
     input {
-      flex: 1;
-      min-width: 220px;
+      flex: 1 1 240px;
+      min-width: 0;
+    }
+
+    select {
+      flex: 0 1 auto;
     }
 
     input:focus, select:focus {
@@ -223,7 +239,7 @@
       cursor: pointer;
       padding: 0 12px;
       font-size: 12px;
-      height: 30px;
+      height: 32px;
     }
 
     button.ghost:hover {
@@ -231,17 +247,27 @@
       border-color: var(--muted);
     }
 
+    @media (max-width: 640px) {
+      .search-panel select,
+      .search-panel button.primary {
+        flex: 1 1 calc(50% - 5px);
+      }
+      .search-panel button.primary {
+        flex: 1 1 100%;
+      }
+    }
+
     /* Filter Tabs */
     .tabs {
       display: flex;
       gap: 8px;
-      margin-bottom: 24px;
+      margin-bottom: 22px;
       flex-wrap: wrap;
     }
 
     .tab-btn {
-      height: 36px;
-      padding: 0 16px;
+      height: 38px;
+      padding: 0 15px;
       border-radius: 999px;
       font-size: 13px;
       font-weight: 600;
@@ -259,7 +285,7 @@
 
     /* Sections & Grids */
     .section-block {
-      margin-bottom: 36px;
+      margin-bottom: 34px;
     }
 
     .section-head {
@@ -310,8 +336,14 @@
 
     .grid {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
-      gap: 18px;
+      grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+      gap: 16px;
+    }
+
+    @media (max-width: 480px) {
+      .grid {
+        grid-template-columns: 1fr;
+      }
     }
 
     .card {
@@ -428,8 +460,9 @@
         <span class="brand-badge">YT STUDIO</span>
         <h1>나만의 YouTube 검색</h1>
       </div>
-      <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
+      <div class="auth-area">
         <div class="user-pill" id="status-msg">Google 계정으로 로그인해 주세요.</div>
+        <button class="ghost hidden" id="logout-btn" type="button">로그아웃</button>
         <div id="g_id_signin"></div>
       </div>
     </header>
@@ -524,6 +557,7 @@
     const WORKER_URL = "https://my-yt-search-api.saychan21.workers.dev";
     const DAILY_QUOTA_LIMIT = 10000;
     const QUOTA_STORAGE_KEY = "my_yt_quota_history_v1";
+    const TOKEN_STORAGE_KEY = "my_yt_google_id_token_v1";
 
     let idToken = "";
     let currentView = "all";
@@ -535,6 +569,28 @@
       if (isHtml) el.innerHTML = htmlOrText;
       else el.textContent = htmlOrText;
     }
+
+    function setAuthenticatedUI(email) {
+      setStatus(`로그인됨: <strong>${escapeHtml(email)}</strong>`, true);
+      document.getElementById("app-section").classList.remove("hidden");
+      document.getElementById("logout-btn").classList.remove("hidden");
+      renderQuotaUI(0);
+    }
+
+    function setLoggedOutUI(message = "Google 계정으로 로그인해 주세요.") {
+      idToken = "";
+      localStorage.removeItem(TOKEN_STORAGE_KEY);
+      setStatus(message);
+      document.getElementById("app-section").classList.add("hidden");
+      document.getElementById("logout-btn").classList.add("hidden");
+    }
+
+    document.getElementById("logout-btn").addEventListener("click", () => {
+      if (window.google && google.accounts && google.accounts.id) {
+        google.accounts.id.disableAutoSelect();
+      }
+      setLoggedOutUI("로그아웃되었습니다. 다시 로그인해 주세요.");
+    });
 
     function getTodayKey() {
       const now = new Date();
@@ -619,7 +675,43 @@
       renderQuotaUI(0);
     });
 
-    function initGoogleSignIn() {
+    async function verifyAndApplyToken(token, isRestored = false) {
+      if (!token) return false;
+      setStatus(isRestored ? "저장된 로그인 세션 확인 중..." : "권한 확인 중...");
+
+      try {
+        const res = await fetch(`${WORKER_URL}/auth/check`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+
+        if (!res.ok) {
+          setLoggedOutUI(isRestored
+            ? "로그인 세션이 만료되었습니다. 다시 로그인해 주세요."
+            : "접근이 허용되지 않은 계정입니다."
+          );
+          return false;
+        }
+
+        const info = await res.json();
+        idToken = token;
+        localStorage.setItem(TOKEN_STORAGE_KEY, token);
+        setAuthenticatedUI(info.email);
+        return true;
+      } catch {
+        if (!isRestored) {
+          setLoggedOutUI("인증 서버 연결에 실패했습니다. 잠시 후 다시 시도해 주세요.");
+        }
+        return false;
+      }
+    }
+
+    async function initGoogleSignIn() {
+      const savedToken = localStorage.getItem(TOKEN_STORAGE_KEY);
+      if (savedToken) {
+        const ok = await verifyAndApplyToken(savedToken, true);
+        if (ok) return;
+      }
+
       if (window.google && google.accounts && google.accounts.id) {
         try {
           google.accounts.id.initialize({
@@ -642,23 +734,8 @@
     initGoogleSignIn();
 
     async function handleCredentialResponse(response) {
-      idToken = response.credential;
-      setStatus("권한 확인 중...");
-
-      const res = await fetch(`${WORKER_URL}/auth/check`, {
-        headers: { Authorization: `Bearer ${idToken}` },
-      });
-
-      if (!res.ok) {
-        setStatus("접근이 허용되지 않은 계정입니다.");
-        document.getElementById("app-section").classList.add("hidden");
-        return;
-      }
-
-      const info = await res.json();
-      setStatus(`로그인됨: <strong>${escapeHtml(info.email)}</strong>`, true);
-      document.getElementById("app-section").classList.remove("hidden");
-      renderQuotaUI(0);
+      if (!response || !response.credential) return;
+      await verifyAndApplyToken(response.credential, false);
     }
 
     function parseDurationSec(iso) {
@@ -699,123 +776,3 @@
     function applyViewFilter() {
       const vSec = document.getElementById("videos-section");
       const sSec = document.getElementById("shorts-section");
-      if (currentView === "all") {
-        vSec.classList.remove("hidden");
-        sSec.classList.remove("hidden");
-      } else if (currentView === "videos") {
-        vSec.classList.remove("hidden");
-        sSec.classList.add("hidden");
-      } else if (currentView === "shorts") {
-        vSec.classList.add("hidden");
-        sSec.classList.remove("hidden");
-      }
-    }
-
-    async function runSearch() {
-      const q = document.getElementById("keyword").value.trim();
-      const days = document.getElementById("days").value;
-      const limitPerType = Number(document.getElementById("resultLimit").value || 10);
-      const sortBy = document.getElementById("sortBy").value;
-
-      if (!q) {
-        alert("검색 키워드를 입력하세요.");
-        return;
-      }
-
-      document.getElementById("videos-grid").innerHTML = `<div class="empty-box">일반 동영상 검색 중...</div>`;
-      document.getElementById("shorts-grid").innerHTML = `<div class="empty-box">쇼츠 검색 중...</div>`;
-
-      const params = new URLSearchParams({
-        q,
-        days,
-        sortBy,
-        limit: String(limitPerType),
-        perType: String(limitPerType),
-      });
-
-      const res = await fetch(`${WORKER_URL}/api/search?${params}`, {
-        headers: { Authorization: `Bearer ${idToken}` },
-      });
-
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        alert(err.error || "검색 중 오류가 발생했습니다.");
-        document.getElementById("videos-grid").innerHTML = "";
-        document.getElementById("shorts-grid").innerHTML = "";
-        return;
-      }
-
-      const data = await res.json();
-      const allItems = Array.isArray(data.videos) ? data.videos : [];
-
-      const shorts = allItems.filter(isShortsItem).slice(0, limitPerType);
-      const videos = allItems.filter((v) => !isShortsItem(v)).slice(0, limitPerType);
-
-      lastVideosList = videos;
-      lastShortsList = shorts;
-
-      const cost = typeof data.quota_used === "number" ? data.quota_used : estimateQuotaCost(limitPerType);
-      recordQuotaUsage(cost);
-
-      renderSection("videos-grid", "videos-count", lastVideosList, false);
-      renderSection("shorts-grid", "shorts-count", lastShortsList, true);
-      applyViewFilter();
-    }
-
-    document.getElementById("search-btn").addEventListener("click", runSearch);
-
-    document.getElementById("keyword").addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && !e.isComposing) {
-        e.preventDefault();
-        runSearch();
-      }
-    });
-
-    function renderSection(gridId, countId, items, isShorts) {
-      const grid = document.getElementById(gridId);
-      const countEl = document.getElementById(countId);
-      countEl.textContent = `${items.length}개`;
-
-      if (!items.length) {
-        grid.innerHTML = `<div class="empty-box">${isShorts ? "조건에 맞는 쇼츠가 없습니다." : "조건에 맞는 일반 동영상이 없습니다."}</div>`;
-        return;
-      }
-
-      grid.innerHTML = items.map((v) => {
-        const sec = typeof v.duration_sec === "number" ? v.duration_sec : parseDurationSec(v.duration);
-        const durLabel = v.duration_label || formatDuration(sec);
-        return `
-          <article class="card ${isShorts ? "shorts-card" : ""}">
-            <div class="thumb-wrap">
-              ${v.thumbnail ? `<img src="${v.thumbnail}" alt="${escapeHtml(v.title)}" loading="lazy" />` : ""}
-              ${durLabel ? `<span class="duration-tag">${escapeHtml(durLabel)}</span>` : ""}
-            </div>
-            <div class="card-body">
-              <div class="title">
-                <a href="${v.url}" target="_blank" rel="noopener noreferrer">${escapeHtml(v.title)}</a>
-              </div>
-              <div class="channel">
-                ${escapeHtml(v.channel)}
-                <span class="sub-count">· 구독자 ${Number(v.subscribers || 0).toLocaleString()}명</span>
-              </div>
-              <div class="stats">
-                <span>조회수 ${Number(v.views || 0).toLocaleString()}</span>
-                <span>좋아요 ${Number(v.likes || 0).toLocaleString()}</span>
-                <span>${escapeHtml(v.published_at || "")}</span>
-              </div>
-            </div>
-          </article>
-        `;
-      }).join("");
-    }
-
-    function escapeHtml(str) {
-      return String(str ?? "")
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;");
-    }
-  </script>
-</body>
-</html>
