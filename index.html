@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>나만의 YouTube 검색</title>
-  <script src="https://accounts.google.com/gsi/client" async defer></script>
+  <script src="https://accounts.google.com/gsi/client"></script>
   <style>
     body { font-family: system-ui, -apple-system, sans-serif; max-width: 1120px; margin: 0 auto; padding: 24px; background: #f6f7f9; color: #222; }
     .topbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; gap: 12px; flex-wrap: wrap; }
@@ -57,91 +57,23 @@
 
     let idToken = "";
 
-    window.onload = () => {
-      google.accounts.id.initialize({
-        client_id: GOOGLE_CLIENT_ID,
-        callback: handleCredentialResponse,
-      });
-      google.accounts.id.renderButton(
-        document.getElementById("g_id_signin"),
-        { theme: "outline", size: "large" }
-      );
-    };
+    function initGoogleSignIn() {
+      if (window.google && google.accounts && google.accounts.id) {
+        google.accounts.id.initialize({
+          client_id: GOOGLE_CLIENT_ID,
+          callback: handleCredentialResponse,
+        });
+        google.accounts.id.renderButton(
+          document.getElementById("g_id_signin"),
+          { theme: "outline", size: "large" }
+        );
+      } else {
+        setTimeout(initGoogleSignIn, 200);
+      }
+    }
+
+    initGoogleSignIn();
 
     async function handleCredentialResponse(response) {
       idToken = response.credential;
-      document.getElementById("status-msg").textContent = "권한 확인 중...";
-
-      const res = await fetch(`${WORKER_URL}/auth/check`, {
-        headers: { Authorization: `Bearer ${idToken}` },
-      });
-
-      if (!res.ok) {
-        document.getElementById("status-msg").textContent = "접근이 허용되지 않은 계정입니다.";
-        document.getElementById("app-section").classList.add("hidden");
-        return;
-      }
-
-      const info = await res.json();
-      document.getElementById("status-msg").textContent = `로그인됨: ${info.email}`;
-      document.getElementById("app-section").classList.remove("hidden");
-    }
-
-    document.getElementById("search-btn").addEventListener("click", async () => {
-      const q = document.getElementById("keyword").value.trim();
-      const days = document.getElementById("days").value;
-      const sortBy = document.getElementById("sortBy").value;
-
-      if (!q) {
-        alert("키워드를 입력하세요.");
-        return;
-      }
-
-      document.getElementById("results").innerHTML = "<p>검색 중...</p>";
-
-      const params = new URLSearchParams({ q, days, sortBy });
-      const res = await fetch(`${WORKER_URL}/api/search?${params}`, {
-        headers: { Authorization: `Bearer ${idToken}` },
-      });
-
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        alert(err.error || "검색 중 오류가 발생했습니다.");
-        document.getElementById("results").innerHTML = "";
-        return;
-      }
-
-      const data = await res.json();
-      renderCards(data.videos || []);
-    });
-
-    function renderCards(videos) {
-      const container = document.getElementById("results");
-      if (!videos.length) {
-        container.innerHTML = "<p>검색 결과가 없습니다.</p>";
-        return;
-      }
-
-      container.innerHTML = videos.map((v) => `
-        <article class="card">
-          ${v.thumbnail ? `<img src="${v.thumbnail}" alt="${escapeHtml(v.title)}" />` : ""}
-          <div class="card-body">
-            <div class="title"><a href="${v.url}" target="_blank" rel="noopener noreferrer">${escapeHtml(v.title)}</a></div>
-            <div class="meta">채널: ${escapeHtml(v.channel)} (구독자 ${Number(v.subscribers).toLocaleString()}명)</div>
-            <div class="meta">조회수 ${Number(v.views).toLocaleString()} · 좋아요 ${Number(v.likes).toLocaleString()}</div>
-            <div class="meta">업로드: ${v.published_at}</div>
-          </div>
-        </article>
-      `).join("");
-    }
-
-    function escapeHtml(str) {
-      return String(str)
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;");
-    }
-  </script>
-</body>
-</html>
+      document.getElementBy
