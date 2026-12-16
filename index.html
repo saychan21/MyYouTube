@@ -19,7 +19,7 @@
       --video: #10b981;
     }
 
-    * { box-sizing: border-box; }
+    *, *::before, *::after { box-sizing: border-box; }
 
     body {
       margin: 0;
@@ -590,6 +590,7 @@
         google.accounts.id.disableAutoSelect();
       }
       setLoggedOutUI("로그아웃되었습니다. 다시 로그인해 주세요.");
+      renderSignInButton();
     });
 
     function getTodayKey() {
@@ -675,6 +676,30 @@
       renderQuotaUI(0);
     });
 
+    function renderSignInButton() {
+      const container = document.getElementById("g_id_signin");
+      if (!container) return;
+
+      if (window.google && google.accounts && google.accounts.id) {
+        try {
+          google.accounts.id.initialize({
+            client_id: GOOGLE_CLIENT_ID,
+            callback: handleCredentialResponse,
+          });
+          container.innerHTML = "";
+          google.accounts.id.renderButton(
+            container,
+            { theme: "filled_black", size: "medium", shape: "pill" }
+          );
+          renderQuotaUI(0);
+        } catch (err) {
+          setStatus(`로그인 초기화 오류: ${err.message || err}`);
+        }
+      } else {
+        setTimeout(renderSignInButton, 250);
+      }
+    }
+
     async function verifyAndApplyToken(token, isRestored = false) {
       if (!token) return false;
       setStatus(isRestored ? "저장된 로그인 세션 확인 중..." : "권한 확인 중...");
@@ -698,9 +723,10 @@
         setAuthenticatedUI(info.email);
         return true;
       } catch {
-        if (!isRestored) {
-          setLoggedOutUI("인증 서버 연결에 실패했습니다. 잠시 후 다시 시도해 주세요.");
-        }
+        setLoggedOutUI(isRestored
+          ? "세션 확인에 실패했습니다. 다시 로그인해 주세요."
+          : "인증 서버 연결에 실패했습니다. 잠시 후 다시 시도해 주세요."
+        );
         return false;
       }
     }
@@ -711,31 +737,15 @@
         const ok = await verifyAndApplyToken(savedToken, true);
         if (ok) return;
       }
-
-      if (window.google && google.accounts && google.accounts.id) {
-        try {
-          google.accounts.id.initialize({
-            client_id: GOOGLE_CLIENT_ID,
-            callback: handleCredentialResponse,
-          });
-          google.accounts.id.renderButton(
-            document.getElementById("g_id_signin"),
-            { theme: "filled_black", size: "medium", shape: "pill" }
-          );
-          renderQuotaUI(0);
-        } catch (err) {
-          setStatus(`로그인 초기화 오류: ${err.message || err}`);
-        }
-      } else {
-        setTimeout(initGoogleSignIn, 250);
-      }
+      renderSignInButton();
     }
 
     initGoogleSignIn();
 
     async function handleCredentialResponse(response) {
       if (!response || !response.credential) return;
-      await verifyAndApplyToken(response.credential, false);
+      const ok = await verifyAndApplyToken(response.credential, false);
+      if (!ok) renderSignInButton();
     }
 
     function parseDurationSec(iso) {
@@ -776,3 +786,134 @@
     function applyViewFilter() {
       const vSec = document.getElementById("videos-section");
       const sSec = document.getElementById("shorts-section");
+      if (currentView === "all") {
+        vSec.classList.remove("hidden");
+        sSec.classList.remove("hidden");
+      } else if (currentView === "videos") {
+        vSec.classList.remove("hidden");
+        sSec.classList.add("hidden");
+      } else if (currentView === "shorts") {
+        vSec.classList.add("hidden");
+        sSec.classList.remove("hidden");
+      }
+    }
+
+    async function runSearch() {
+      if (!idToken) {
+        alert("먼저 Google 계정으로 로그인해 주세요.");
+        return;
+      }
+
+      const q = document.getElementById("keyword").value.trim();
+      const days = document.getElementById("days").value;
+      const limitPerType = Number(document.getElementById("resultLimit").value || 10);
+      const sortBy = document.getElementById("sortBy").value;
+
+      if (!q) {
+        alert("검색 키워드를 입력하세요.");
+        return;
+      }
+
+      document.getElementById("videos-grid").innerHTML = `<div class="empty-box">일반 동영상 검색 중...</div>`;
+      document.getElementById("shorts-grid").innerHTML = `<div class="empty-box">쇼츠 검색 중...</div>`;
+
+      const params = new URLSearchParams({
+        q,
+        days,
+        sortBy,
+        limit: String(limitPerType),
+        perType: String(limitPerType),
+      });
+
+      const res = await fetch(`${WORKER_URL}/api/search?${params}`, {
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+
+      if (res.status === 401 || res.status === 403) {
+        setLoggedOutUI("세션이 만료되었거나 권한이 없습니다. 다시 로그인해 주세요.");
+        renderSignInButton();
+        return;
+      }
+
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        alert(err.error || "검색 중 오류가 발생했습니다.");
+        document.getElementById("videos-grid").innerHTML = "";
+        document.getElementById("shorts-grid").innerHTML = "";
+        return;
+      }
+
+      const data = await res.json();
+      const allItems = Array.isArray(data.videos) ? data.videos : [];
+
+      const shorts = allItems.filter(isShortsItem).slice(0, limitPerType);
+      const videos = allItems.filter((v) => !isShortsItem(v)).slice(0, limitPerType);
+
+      lastVideosList = videos;
+      lastShortsList = shorts;
+
+      const cost = typeof data.quota_used === "number" ? data.quota_used : estimateQuotaCost(limitPerType);
+      recordQuotaUsage(cost);
+
+      renderSection("videos-grid", "videos-count", lastVideosList, false);
+      renderSection("shorts-grid", "shorts-count", lastShortsList, true);
+      applyViewFilter();
+    }
+
+    document.getElementById("search-btn").addEventListener("click", runSearch);
+
+    document.getElementById("keyword").addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.isComposing) {
+        e.preventDefault();
+        runSearch();
+      }
+    });
+
+    function renderSection(gridId, countId, items, isShorts) {
+      const grid = document.getElementById(gridId);
+      const countEl = document.getElementById(countId);
+      countEl.textContent = `${items.length}개`;
+
+      if (!items.length) {
+        grid.innerHTML = `<div class="empty-box">${isShorts ? "조건에 맞는 쇼츠가 없습니다." : "조건에 맞는 일반 동영상이 없습니다."}</div>`;
+        return;
+      }
+
+      grid.innerHTML = items.map((v) => {
+        const sec = typeof v.duration_sec === "number" ? v.duration_sec : parseDurationSec(v.duration);
+        const durLabel = v.duration_label || formatDuration(sec);
+        return `
+          <article class="card ${isShorts ? "shorts-card" : ""}">
+            <div class="thumb-wrap">
+              ${v.thumbnail ? `<img src="${v.thumbnail}" alt="${escapeHtml(v.title)}" loading="lazy" />` : ""}
+              ${durLabel ? `<span class="duration-tag">${escapeHtml(durLabel)}</span>` : ""}
+            </div>
+            <div class="card-body">
+              <div class="title">
+                <a href="${v.url}" target="_blank" rel="noopener noreferrer">${escapeHtml(v.title)}</a>
+              </div>
+              <div class="channel">
+                ${escapeHtml(v.channel)}
+                <span class="sub-count">· 구독자 ${Number(v.subscribers || 0).toLocaleString()}명</span>
+              </div>
+              <div class="stats">
+                <span>조회수 ${Number(v.views || 0).toLocaleString()}</span>
+                <span>좋아요 ${Number(v.likes || 0).toLocaleString()}</span>
+                <span>${escapeHtml(v.published_at || "")}</span>
+              </div>
+            </div>
+          </article>
+        `;
+      }).join("");
+    }
+
+    function escapeHtml(str) {
+      return String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+  </script>
+</body>
+</html>
