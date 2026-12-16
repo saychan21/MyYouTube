@@ -4,8 +4,140 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>나만의 YouTube 검색</title>
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; max-width: 1120px; margin: 0 auto; padding: 24px; background: #f6f7f9; color: #222; }
+    .topbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; gap: 12px; flex-wrap: wrap; }
+    .hidden { display: none; }
+    .search-box { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 20px; }
+    input, select, button { padding: 10px 12px; border-radius: 8px; border: 1px solid #ccc; font-size: 14px; background: #fff; }
+    button.primary { background: #1a73e8; color: #fff; border: none; cursor: pointer; font-weight: 600; }
+    button.primary:hover { background: #1558b0; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; }
+    .card { background: #fff; border-radius: 12px; overflow: hidden; box-shadow: 0 2px 8px rgba(0,0,0,0.06); display: flex; flex-direction: column; }
+    .card img { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; }
+    .card-body { padding: 14px; display: flex; flex-direction: column; gap: 6px; flex: 1; }
+    .title { font-weight: 700; line-height: 1.4; }
+    .title a { color: inherit; text-decoration: none; }
+    .title a:hover { text-decoration: underline; }
+    .meta { font-size: 13px; color: #555; }
+  </style>
 </head>
 <body>
-  <h1>1단계 완료: GitHub Pages 테스트</h1>
-</body>
-</html>
+  <div class="topbar">
+    <h1>나만의 YouTube 검색</h1>
+    <div id="g_id_signin"></div>
+  </div>
+
+  <p id="status-msg">Google 계정으로 로그인해 주세요.</p>
+
+  <section id="app-section" class="hidden">
+    <div class="search-box">
+      <input id="keyword" type="text" placeholder="검색 키워드 입력" />
+      <select id="days">
+        <option value="7">최근 7일</option>
+        <option value="30" selected>최근 30일</option>
+        <option value="90">최근 90일</option>
+      </select>
+      <select id="sortBy">
+        <option value="views">조회수 많은순</option>
+        <option value="likes">좋아요 많은순</option>
+        <option value="subscribers">구독자 많은순</option>
+        <option value="date">최신순</option>
+      </select>
+      <button class="primary" id="search-btn">검색</button>
+    </div>
+
+    <div class="grid" id="results"></div>
+  </section>
+
+  <script>
+    const GOOGLE_CLIENT_ID = "475688700483-gtjr22eprneppjn06dj5nk6f3l97ns30.apps.googleusercontent.com";
+    const WORKER_URL = "https://my-yt-search-api.saychan21.workers.dev"; // Cloudflare ID
+
+    let idToken = "";
+
+    window.onload = () => {
+      google.accounts.id.initialize({
+        client_id: GOOGLE_CLIENT_ID,
+        callback: handleCredentialResponse,
+      });
+      google.accounts.id.renderButton(
+        document.getElementById("g_id_signin"),
+        { theme: "outline", size: "large" }
+      );
+    };
+
+    async function handleCredentialResponse(response) {
+      idToken = response.credential;
+      document.getElementById("status-msg").textContent = "권한 확인 중...";
+
+      const res = await fetch(`${WORKER_URL}/auth/check`, {
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+
+      if (!res.ok) {
+        document.getElementById("status-msg").textContent = "접근이 허용되지 않은 계정입니다.";
+        document.getElementById("app-section").classList.add("hidden");
+        return;
+      }
+
+      const info = await res.json();
+      document.getElementById("status-msg").textContent = `로그인됨: ${info.email}`;
+      document.getElementById("app-section").classList.remove("hidden");
+    }
+
+    document.getElementById("search-btn").addEventListener("click", async () => {
+      const q = document.getElementById("keyword").value.trim();
+      const days = document.getElementById("days").value;
+      const sortBy = document.getElementById("sortBy").value;
+
+      if (!q) {
+        alert("키워드를 입력하세요.");
+        return;
+      }
+
+      document.getElementById("results").innerHTML = "<p>검색 중...</p>";
+
+      const params = new URLSearchParams({ q, days, sortBy });
+      const res = await fetch(`${WORKER_URL}/api/search?${params}`, {
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        alert(err.error || "검색 중 오류가 발생했습니다.");
+        document.getElementById("results").innerHTML = "";
+        return;
+      }
+
+      const data = await res.json();
+      renderCards(data.videos || []);
+    });
+
+    function renderCards(videos) {
+      const container = document.getElementById("results");
+      if (!videos.length) {
+        container.innerHTML = "<p>검색 결과가 없습니다.</p>";
+        return;
+      }
+
+      container.innerHTML = videos.map((v) => `
+        <article class="card">
+          ${v.thumbnail ? `<img src="${v.thumbnail}" alt="${escapeHtml(v.title)}" />` : ""}
+          <div class="card-body">
+            <div class="title"><a href="${v.url}" target="_blank" rel="noopener noreferrer">${escapeHtml(v.title)}</a></div>
+            <div class="meta">채널: ${escapeHtml(v.channel)} (구독자 ${Number(v.subscribers).toLocaleString()}명)</div>
+            <div class="meta">조회수 ${Number(v.views).toLocaleString()} · 좋아요 ${Number(v.likes).toLocaleString()}</div>
+            <div class="meta">업로드: ${v.published_at}</div>
+          </div>
+        </article>
+      `).join("");
+    }
+
+    function escapeHtml(str) {
+      return String(str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/
