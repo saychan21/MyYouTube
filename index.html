@@ -53,7 +53,7 @@
 
   <script>
     const GOOGLE_CLIENT_ID = "475688700483-gtjr22eprneppjn06dj5nk6f3l97ns30.apps.googleusercontent.com";
-    const WORKER_URL = "https://my-yt-search-api.saychan21.workers.dev"; // Cloudflare ID
+    const WORKER_URL = "https://my-yt-search-api.saychan21.workers.dev";
 
     let idToken = "";
 
@@ -140,4 +140,8 @@
         .replace(/&/g, "&amp;")
         .replace(/</g, "&lt;")
         .replace(/>/g, "&gt;")
-        .replace(/"/
+        .replace(/"/g, "&quot;");
+    }
+  </script>
+</body>
+</html>
