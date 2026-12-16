@@ -3,63 +3,623 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>나만의 YouTube 검색</title>
+  <title>나만의 YouTube 검색 스튜디오</title>
   <script src="https://accounts.google.com/gsi/client"></script>
   <style>
-    body { font-family: system-ui, -apple-system, sans-serif; max-width: 1120px; margin: 0 auto; padding: 24px; background: #f6f7f9; color: #222; }
-    .topbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; gap: 12px; flex-wrap: wrap; }
-    .hidden { display: none; }
-    .search-box { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 20px; }
-    input, select, button { padding: 10px 12px; border-radius: 8px; border: 1px solid #ccc; font-size: 14px; background: #fff; }
-    button.primary { background: #1a73e8; color: #fff; border: none; cursor: pointer; font-weight: 600; }
-    button.primary:hover { background: #1558b0; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; }
-    .card { background: #fff; border-radius: 12px; overflow: hidden; box-shadow: 0 2px 8px rgba(0,0,0,0.06); display: flex; flex-direction: column; }
-    .card img { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; }
-    .card-body { padding: 14px; display: flex; flex-direction: column; gap: 6px; flex: 1; }
-    .title { font-weight: 700; line-height: 1.4; }
-    .title a { color: inherit; text-decoration: none; }
-    .title a:hover { text-decoration: underline; }
-    .meta { font-size: 13px; color: #555; }
+    :root {
+      --bg: #0e1117;
+      --surface: #161b22;
+      --surface-2: #1f2630;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #3b82f6;
+      --accent-hover: #2563eb;
+      --shorts: #f43f5e;
+      --video: #10b981;
+      --warn: #f59e0b;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: "Pretendard", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+
+    .container {
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: 28px 20px 60px;
+    }
+
+    .topbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 16px;
+      flex-wrap: wrap;
+      padding-bottom: 20px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 24px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .brand-badge {
+      background: linear-gradient(135deg, #ef4444, #f97316);
+      color: #fff;
+      font-weight: 800;
+      font-size: 13px;
+      padding: 6px 10px;
+      border-radius: 8px;
+      letter-spacing: 0.4px;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 22px;
+      font-weight: 700;
+    }
+
+    .user-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      padding: 8px 14px;
+      border-radius: 999px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    .user-pill strong {
+      color: var(--text);
+      font-weight: 600;
+    }
+
+    .hidden { display: none !important; }
+
+    /* Quota Dashboard */
+    .quota-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 20px;
+      margin-bottom: 22px;
+      display: grid;
+      grid-template-columns: 1.3fr 1fr;
+      gap: 24px;
+      align-items: center;
+    }
+
+    @media (max-width: 860px) {
+      .quota-card { grid-template-columns: 1fr; }
+    }
+
+    .quota-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      margin-bottom: 10px;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .quota-title {
+      font-size: 15px;
+      font-weight: 700;
+    }
+
+    .quota-numbers {
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    .quota-numbers strong {
+      color: var(--text);
+      font-size: 15px;
+    }
+
+    .progress-track {
+      width: 100%;
+      height: 12px;
+      background: var(--surface-2);
+      border-radius: 999px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+    }
+
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, var(--accent), var(--video));
+      transition: width 0.35s ease;
+    }
+
+    .quota-sub {
+      margin-top: 8px;
+      font-size: 12px;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .chart-box {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 14px;
+    }
+
+    .chart-label {
+      font-size: 12px;
+      color: var(--muted);
+      margin-bottom: 8px;
+      display: flex;
+      justify-content: space-between;
+    }
+
+    /* Search Controls */
+    .search-panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 18px;
+      margin-bottom: 24px;
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+
+    input, select, button {
+      height: 42px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      font-size: 14px;
+      padding: 0 14px;
+      outline: none;
+    }
+
+    input {
+      flex: 1;
+      min-width: 220px;
+    }
+
+    input:focus, select:focus {
+      border-color: var(--accent);
+    }
+
+    button.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+      font-weight: 600;
+      cursor: pointer;
+      padding: 0 20px;
+      transition: background 0.2s ease;
+    }
+
+    button.primary:hover {
+      background: var(--accent-hover);
+    }
+
+    button.ghost {
+      background: transparent;
+      color: var(--muted);
+      cursor: pointer;
+      padding: 0 12px;
+      font-size: 12px;
+      height: 30px;
+    }
+
+    button.ghost:hover {
+      color: var(--text);
+      border-color: var(--muted);
+    }
+
+    /* Filter Tabs */
+    .tabs {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 24px;
+      flex-wrap: wrap;
+    }
+
+    .tab-btn {
+      height: 36px;
+      padding: 0 16px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      background: var(--surface);
+      color: var(--muted);
+      border: 1px solid var(--border);
+    }
+
+    .tab-btn.active {
+      background: var(--text);
+      color: var(--bg);
+      border-color: var(--text);
+    }
+
+    /* Sections & Grids */
+    .section-block {
+      margin-bottom: 36px;
+    }
+
+    .section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 14px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .section-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .section-title {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 700;
+    }
+
+    .pill-video {
+      background: rgba(16, 185, 129, 0.15);
+      color: #34d399;
+      border: 1px solid rgba(16, 185, 129, 0.35);
+      font-size: 12px;
+      font-weight: 700;
+      padding: 3px 9px;
+      border-radius: 999px;
+    }
+
+    .pill-shorts {
+      background: rgba(244, 63, 94, 0.15);
+      color: #fb7185;
+      border: 1px solid rgba(244, 63, 94, 0.35);
+      font-size: 12px;
+      font-weight: 700;
+      padding: 3px 9px;
+      border-radius: 999px;
+    }
+
+    .count-text {
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
+      gap: 18px;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      transition: transform 0.18s ease, border-color 0.18s ease;
+    }
+
+    .card:hover {
+      transform: translateY(-3px);
+      border-color: #484f58;
+    }
+
+    .thumb-wrap {
+      position: relative;
+      background: #000;
+      aspect-ratio: 16 / 9;
+      overflow: hidden;
+    }
+
+    .card.shorts-card .thumb-wrap {
+      aspect-ratio: 9 / 14;
+      max-height: 360px;
+    }
+
+    .thumb-wrap img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+    .duration-tag {
+      position: absolute;
+      right: 8px;
+      bottom: 8px;
+      background: rgba(0, 0, 0, 0.82);
+      color: #fff;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 6px;
+    }
+
+    .card-body {
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      flex: 1;
+    }
+
+    .title {
+      font-size: 15px;
+      font-weight: 700;
+      line-height: 1.42;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+
+    .title a {
+      color: var(--text);
+      text-decoration: none;
+    }
+
+    .title a:hover {
+      color: #60a5fa;
+    }
+
+    .channel {
+      font-size: 13px;
+      color: #cbd5e1;
+      font-weight: 500;
+    }
+
+    .sub-count {
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .stats {
+      margin-top: auto;
+      padding-top: 8px;
+      border-top: 1px solid rgba(255, 255, 255, 0.06);
+      font-size: 12px;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .empty-box {
+      background: var(--surface);
+      border: 1px dashed var(--border);
+      border-radius: 12px;
+      padding: 28px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 14px;
+    }
   </style>
 </head>
 <body>
-  <div class="topbar">
-    <h1>나만의 YouTube 검색</h1>
-    <div id="g_id_signin"></div>
+  <div class="container">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-badge">YT STUDIO</span>
+        <h1>나만의 YouTube 검색</h1>
+      </div>
+      <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
+        <div class="user-pill" id="status-msg">Google 계정으로 로그인해 주세요.</div>
+        <div id="g_id_signin"></div>
+      </div>
+    </header>
+
+    <section id="app-section" class="hidden">
+      <!-- API Quota Usage Graph -->
+      <div class="quota-card">
+        <div>
+          <div class="quota-header">
+            <span class="quota-title">오늘의 YouTube API 쿼터(토큰) 사용량</span>
+            <span class="quota-numbers">
+              <strong id="quota-used">0</strong> / <span id="quota-limit">10,000</span> units (<span id="quota-pct">0%</span>)
+            </span>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill" id="quota-bar"></div>
+          </div>
+          <div class="quota-sub">
+            <span id="quota-last-call">최근 검색 소모: 0 units</span>
+            <button class="ghost" id="reset-quota-btn" type="button">사용량 기록 초기화</button>
+          </div>
+        </div>
+
+        <div class="chart-box">
+          <div class="chart-label">
+            <span>최근 7일 일간 쿼터 추이</span>
+            <span id="chart-peak">최대: 10,000</span>
+          </div>
+          <svg id="quota-chart" viewBox="0 0 360 84" width="100%" height="84" aria-label="일간 쿼터 그래프"></svg>
+        </div>
+      </div>
+
+      <!-- Search Controls -->
+      <div class="search-panel">
+        <input id="keyword" type="text" placeholder="검색 키워드 입력 (예: 중학교 수학)" />
+        <select id="days">
+          <option value="7">최근 7일</option>
+          <option value="30" selected>최근 30일</option>
+          <option value="90">최근 90일</option>
+        </select>
+        <select id="resultLimit">
+          <option value="10" selected>각 10개씩 (총 최대 20개)</option>
+          <option value="20">각 20개씩 (총 최대 40개)</option>
+          <option value="30">각 30개씩 (총 최대 60개)</option>
+          <option value="40">각 40개씩 (총 최대 80개)</option>
+          <option value="50">각 50개씩 (총 최대 100개)</option>
+        </select>
+        <select id="sortBy">
+          <option value="views">조회수 많은순</option>
+          <option value="likes">좋아요 많은순</option>
+          <option value="subscribers">구독자 많은순</option>
+          <option value="date">최신순</option>
+        </select>
+        <button class="primary" id="search-btn">검색</button>
+      </div>
+
+      <!-- View Tabs -->
+      <div class="tabs">
+        <button class="tab-btn active" data-view="all">전체 보기 (영상 + 쇼츠)</button>
+        <button class="tab-btn" data-view="videos">일반 동영상만</button>
+        <button class="tab-btn" data-view="shorts">쇼츠만</button>
+      </div>
+
+      <!-- Regular Videos Section -->
+      <div class="section-block" id="videos-section">
+        <div class="section-head">
+          <div class="section-title-wrap">
+            <h2 class="section-title">일반 동영상</h2>
+            <span class="pill-video">VIDEO</span>
+          </div>
+          <span class="count-text" id="videos-count">0개</span>
+        </div>
+        <div class="grid" id="videos-grid"></div>
+      </div>
+
+      <!-- Shorts Section -->
+      <div class="section-block" id="shorts-section">
+        <div class="section-head">
+          <div class="section-title-wrap">
+            <h2 class="section-title">YouTube 쇼츠</h2>
+            <span class="pill-shorts">SHORTS</span>
+          </div>
+          <span class="count-text" id="shorts-count">0개</span>
+        </div>
+        <div class="grid" id="shorts-grid"></div>
+      </div>
+    </section>
   </div>
-
-  <p id="status-msg">Google 계정으로 로그인해 주세요.</p>
-
-  <section id="app-section" class="hidden">
-    <div class="search-box">
-      <input id="keyword" type="text" placeholder="검색 키워드 입력" />
-      <select id="days">
-        <option value="7">최근 7일</option>
-        <option value="30" selected>최근 30일</option>
-        <option value="90">최근 90일</option>
-      </select>
-      <select id="sortBy">
-        <option value="views">조회수 많은순</option>
-        <option value="likes">좋아요 많은순</option>
-        <option value="subscribers">구독자 많은순</option>
-        <option value="date">최신순</option>
-      </select>
-      <button class="primary" id="search-btn">검색</button>
-    </div>
-
-    <div class="grid" id="results"></div>
-  </section>
 
   <script>
     const GOOGLE_CLIENT_ID = "475688700483-gtjr22eprneppjn06dj5nk6f3l97ns30.apps.googleusercontent.com";
     const WORKER_URL = "https://my-yt-search-api.saychan21.workers.dev";
+    const DAILY_QUOTA_LIMIT = 10000;
+    const QUOTA_STORAGE_KEY = "my_yt_quota_history_v1";
 
     let idToken = "";
+    let currentView = "all";
+    let lastVideosList = [];
+    let lastShortsList = [];
 
-    function setStatus(msg) {
-      document.getElementById("status-msg").textContent = msg;
+    function setStatus(htmlOrText, isHtml = false) {
+      const el = document.getElementById("status-msg");
+      if (isHtml) el.innerHTML = htmlOrText;
+      else el.textContent = htmlOrText;
     }
+
+    function getTodayKey() {
+      const now = new Date();
+      const y = now.getFullYear();
+      const m = String(now.getMonth() + 1).padStart(2, "0");
+      const d = String(now.getDate()).padStart(2, "0");
+      return `${y}-${m}-${d}`;
+    }
+
+    function loadQuotaHistory() {
+      try {
+        return JSON.parse(localStorage.getItem(QUOTA_STORAGE_KEY) || "{}");
+      } catch {
+        return {};
+      }
+    }
+
+    function saveQuotaHistory(data) {
+      localStorage.setItem(QUOTA_STORAGE_KEY, JSON.stringify(data));
+    }
+
+    // YouTube Data API v3 예상 쿼터 계산: search.list(100) + videos.list(1) + channels.list(1)
+    function estimateQuotaCost(limitPerType) {
+      const pagesNeeded = Math.max(1, Math.ceil((limitPerType * 2) / 50));
+      return pagesNeeded * 100 + pagesNeeded * 2;
+    }
+
+    function recordQuotaUsage(units) {
+      const history = loadQuotaHistory();
+      const today = getTodayKey();
+      history[today] = (history[today] || 0) + units;
+      saveQuotaHistory(history);
+      renderQuotaUI(units);
+    }
+
+    function renderQuotaUI(lastCost = 0) {
+      const history = loadQuotaHistory();
+      const today = getTodayKey();
+      const usedToday = history[today] || 0;
+      const pct = Math.min(100, ((usedToday / DAILY_QUOTA_LIMIT) * 100).toFixed(1));
+
+      document.getElementById("quota-used").textContent = usedToday.toLocaleString();
+      document.getElementById("quota-limit").textContent = DAILY_QUOTA_LIMIT.toLocaleString();
+      document.getElementById("quota-pct").textContent = `${pct}%`;
+      document.getElementById("quota-bar").style.width = `${pct}%`;
+      if (lastCost > 0) {
+        document.getElementById("quota-last-call").textContent = `최근 검색 소모: 약 ${lastCost.toLocaleString()} units`;
+      }
+
+      // 최근 7일 막대 그래프 렌더링
+      const svg = document.getElementById("quota-chart");
+      const daysArr = [];
+      for (let i = 6; i >= 0; i--) {
+        const dt = new Date();
+        dt.setDate(dt.getDate() - i);
+        const key = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+        const label = `${dt.getMonth() + 1}/${dt.getDate()}`;
+        daysArr.push({ key, label, val: history[key] || 0 });
+      }
+
+      const maxVal = Math.max(1000, ...daysArr.map((d) => d.val));
+      const barWidth = 34;
+      const gap = 16;
+
+      svg.innerHTML = daysArr.map((d, idx) => {
+        const x = 14 + idx * (barWidth + gap);
+        const h = Math.max(3, Math.round((d.val / maxVal) * 52));
+        const y = 62 - h;
+        const fill = d.key === today ? "#3b82f6" : "#475569";
+        return `
+          <g>
+            <rect x="${x}" y="${y}" width="${barWidth}" height="${h}" rx="5" fill="${fill}">
+              <title>${d.label}: ${d.val.toLocaleString()} units</title>
+            </rect>
+            <text x="${x + barWidth / 2}" y="77" text-anchor="middle" fill="#94a3b8" font-size="10">${d.label}</text>
+          </g>
+        `;
+      }).join("");
+    }
+
+    document.getElementById("reset-quota-btn").addEventListener("click", () => {
+      localStorage.removeItem(QUOTA_STORAGE_KEY);
+      document.getElementById("quota-last-call").textContent = "최근 검색 소모: 0 units";
+      renderQuotaUI(0);
+    });
 
     function initGoogleSignIn() {
       if (window.google && google.accounts && google.accounts.id) {
@@ -70,14 +630,13 @@
           });
           google.accounts.id.renderButton(
             document.getElementById("g_id_signin"),
-            { theme: "outline", size: "large" }
+            { theme: "filled_black", size: "medium", shape: "pill" }
           );
-          setStatus("Google 계정으로 로그인해 주세요.");
+          renderQuotaUI(0);
         } catch (err) {
-          setStatus("로그인 초기화 오류: " + (err && err.message ? err.message : err));
+          setStatus(`로그인 초기화 오류: ${err.message || err}`);
         }
       } else {
-        setStatus("Google 로그인 모듈 불러오는 중...");
         setTimeout(initGoogleSignIn, 250);
       }
     }
@@ -99,23 +658,85 @@
       }
 
       const info = await res.json();
-      setStatus(`로그인됨: ${info.email}`);
+      setStatus(`로그인됨: <strong>${escapeHtml(info.email)}</strong>`, true);
       document.getElementById("app-section").classList.remove("hidden");
+      renderQuotaUI(0);
+    }
+
+    // ISO 8601 duration (PT1M30S, PT45S 등) -> 초 단위 변환
+    function parseDurationSec(iso) {
+      if (!iso) return null;
+      const m = iso.match(/PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?/);
+      if (!m) return null;
+      const h = Number(m[1] || 0);
+      const min = Number(m[2] || 0);
+      const s = Number(m[3] || 0);
+      return h * 3600 + min * 60 + s;
+    }
+
+    function formatDuration(sec) {
+      if (sec == null || Number.isNaN(sec)) return "";
+      const h = Math.floor(sec / 3600);
+      const m = Math.floor((sec % 3600) / 60);
+      const s = sec % 60;
+      if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+      return `${m}:${String(s).padStart(2, "0")}`;
+    }
+
+    function isShortsItem(v) {
+      if (typeof v.is_shorts === "boolean") return v.is_shorts;
+      if (typeof v.url === "string" && v.url.includes("/shorts/")) return true;
+      const sec = typeof v.duration_sec === "number" ? v.duration_sec : parseDurationSec(v.duration);
+      return sec !== null && sec <= 60;
+    }
+
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        currentView = btn.dataset.view;
+        applyViewFilter();
+      });
+    });
+
+    function applyViewFilter() {
+      const vSec = document.getElementById("videos-section");
+      const sSec = document.getElementById("shorts-section");
+      if (currentView === "all") {
+        vSec.classList.remove("hidden");
+        sSec.classList.remove("hidden");
+      } else if (currentView === "videos") {
+        vSec.classList.remove("hidden");
+        sSec.classList.add("hidden");
+      } else if (currentView === "shorts") {
+        vSec.classList.add("hidden");
+        sSec.classList.remove("hidden");
+      }
     }
 
     document.getElementById("search-btn").addEventListener("click", async () => {
       const q = document.getElementById("keyword").value.trim();
       const days = document.getElementById("days").value;
+      const limitPerType = Number(document.getElementById("resultLimit").value || 10);
       const sortBy = document.getElementById("sortBy").value;
 
       if (!q) {
-        alert("키워드를 입력하세요.");
+        alert("검색 키워드를 입력하세요.");
         return;
       }
 
-      document.getElementById("results").innerHTML = "<p>검색 중...</p>";
+      document.getElementById("videos-grid").innerHTML = `<div class="empty-box">일반 동영상 검색 중...</div>`;
+      document.getElementById("shorts-grid").innerHTML = `<div class="empty-box">쇼츠 검색 중...</div>`;
 
-      const params = new URLSearchParams({ q, days, sortBy });
+      // 백엔드에 perType / limit 파라미터 전달(기존 파라미터와 함께 전송)
+      const params = new URLSearchParams({
+        q,
+        days,
+        sortBy,
+        limit: String(limitPerType),
+        perType: String(limitPerType),
+      });
+
       const res = await fetch(`${WORKER_URL}/api/search?${params}`, {
         headers: { Authorization: `Bearer ${idToken}` },
       });
@@ -123,36 +744,68 @@
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
         alert(err.error || "검색 중 오류가 발생했습니다.");
-        document.getElementById("results").innerHTML = "";
+        document.getElementById("videos-grid").innerHTML = "";
+        document.getElementById("shorts-grid").innerHTML = "";
         return;
       }
 
       const data = await res.json();
-      renderCards(data.videos || []);
+      const allItems = Array.isArray(data.videos) ? data.videos : [];
+
+      const shorts = allItems.filter(isShortsItem).slice(0, limitPerType);
+      const videos = allItems.filter((v) => !isShortsItem(v)).slice(0, limitPerType);
+
+      lastVideosList = videos;
+      lastShortsList = shorts;
+
+      const cost = typeof data.quota_used === "number" ? data.quota_used : estimateQuotaCost(limitPerType);
+      recordQuotaUsage(cost);
+
+      renderSection("videos-grid", "videos-count", lastVideosList, false);
+      renderSection("shorts-grid", "shorts-count", lastShortsList, true);
+      applyViewFilter();
     });
 
-    function renderCards(videos) {
-      const container = document.getElementById("results");
-      if (!videos.length) {
-        container.innerHTML = "<p>검색 결과가 없습니다.</p>";
+    function renderSection(gridId, countId, items, isShorts) {
+      const grid = document.getElementById(gridId);
+      const countEl = document.getElementById(countId);
+      countEl.textContent = `${items.length}개`;
+
+      if (!items.length) {
+        grid.innerHTML = `<div class="empty-box">${isShorts ? "조건에 맞는 쇼츠가 없습니다." : "조건에 맞는 일반 동영상이 없습니다."}</div>`;
         return;
       }
 
-      container.innerHTML = videos.map((v) => `
-        <article class="card">
-          ${v.thumbnail ? `<img src="${v.thumbnail}" alt="${escapeHtml(v.title)}" />` : ""}
-          <div class="card-body">
-            <div class="title"><a href="${v.url}" target="_blank" rel="noopener noreferrer">${escapeHtml(v.title)}</a></div>
-            <div class="meta">채널: ${escapeHtml(v.channel)} (구독자 ${Number(v.subscribers).toLocaleString()}명)</div>
-            <div class="meta">조회수 ${Number(v.views).toLocaleString()} · 좋아요 ${Number(v.likes).toLocaleString()}</div>
-            <div class="meta">업로드: ${v.published_at}</div>
-          </div>
-        </article>
-      `).join("");
+      grid.innerHTML = items.map((v) => {
+        const sec = typeof v.duration_sec === "number" ? v.duration_sec : parseDurationSec(v.duration);
+        const durLabel = v.duration_label || formatDuration(sec);
+        return `
+          <article class="card ${isShorts ? "shorts-card" : ""}">
+            <div class="thumb-wrap">
+              ${v.thumbnail ? `<img src="${v.thumbnail}" alt="${escapeHtml(v.title)}" loading="lazy" />` : ""}
+              ${durLabel ? `<span class="duration-tag">${escapeHtml(durLabel)}</span>` : ""}
+            </div>
+            <div class="card-body">
+              <div class="title">
+                <a href="${v.url}" target="_blank" rel="noopener noreferrer">${escapeHtml(v.title)}</a>
+              </div>
+              <div class="channel">
+                ${escapeHtml(v.channel)}
+                <span class="sub-count">· 구독자 ${Number(v.subscribers || 0).toLocaleString()}명</span>
+              </div>
+              <div class="stats">
+                <span>조회수 ${Number(v.views || 0).toLocaleString()}</span>
+                <span>좋아요 ${Number(v.likes || 0).toLocaleString()}</span>
+                <span>${escapeHtml(v.published_at || "")}</span>
+              </div>
+            </div>
+          </article>
+        `;
+      }).join("");
     }
 
     function escapeHtml(str) {
-      return String(str)
+      return String(str ?? "")
         .replace(/&/g, "&amp;")
         .replace(/</g, "&lt;")
         .replace(/>/g, "&gt;")
