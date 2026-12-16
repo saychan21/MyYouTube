@@ -464,7 +464,7 @@
 
       <!-- Search Controls -->
       <div class="search-panel">
-        <input id="keyword" type="text" placeholder="검색 키워드 입력 (예: 중학교 수학)" />
+        <input id="keyword" type="text" placeholder="검색 키워드 입력 후 Enter (예: 중학교 수학)" />
         <select id="days">
           <option value="7">최근 7일</option>
           <option value="30" selected>최근 30일</option>
@@ -478,8 +478,8 @@
           <option value="50">각 50개씩 (총 최대 100개)</option>
         </select>
         <select id="sortBy">
+          <option value="likes" selected>좋아요 많은순</option>
           <option value="views">조회수 많은순</option>
-          <option value="likes">좋아요 많은순</option>
           <option value="subscribers">구독자 많은순</option>
           <option value="date">최신순</option>
         </select>
@@ -556,7 +556,6 @@
       localStorage.setItem(QUOTA_STORAGE_KEY, JSON.stringify(data));
     }
 
-    // YouTube Data API v3 예상 쿼터 계산: search.list(100) + videos.list(1) + channels.list(1)
     function estimateQuotaCost(limitPerType) {
       const pagesNeeded = Math.max(1, Math.ceil((limitPerType * 2) / 50));
       return pagesNeeded * 100 + pagesNeeded * 2;
@@ -584,7 +583,6 @@
         document.getElementById("quota-last-call").textContent = `최근 검색 소모: 약 ${lastCost.toLocaleString()} units`;
       }
 
-      // 최근 7일 막대 그래프 렌더링
       const svg = document.getElementById("quota-chart");
       const daysArr = [];
       for (let i = 6; i >= 0; i--) {
@@ -663,7 +661,6 @@
       renderQuotaUI(0);
     }
 
-    // ISO 8601 duration (PT1M30S, PT45S 등) -> 초 단위 변환
     function parseDurationSec(iso) {
       if (!iso) return null;
       const m = iso.match(/PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?/);
@@ -714,7 +711,7 @@
       }
     }
 
-    document.getElementById("search-btn").addEventListener("click", async () => {
+    async function runSearch() {
       const q = document.getElementById("keyword").value.trim();
       const days = document.getElementById("days").value;
       const limitPerType = Number(document.getElementById("resultLimit").value || 10);
@@ -728,7 +725,6 @@
       document.getElementById("videos-grid").innerHTML = `<div class="empty-box">일반 동영상 검색 중...</div>`;
       document.getElementById("shorts-grid").innerHTML = `<div class="empty-box">쇼츠 검색 중...</div>`;
 
-      // 백엔드에 perType / limit 파라미터 전달(기존 파라미터와 함께 전송)
       const params = new URLSearchParams({
         q,
         days,
@@ -764,6 +760,15 @@
       renderSection("videos-grid", "videos-count", lastVideosList, false);
       renderSection("shorts-grid", "shorts-count", lastShortsList, true);
       applyViewFilter();
+    }
+
+    document.getElementById("search-btn").addEventListener("click", runSearch);
+
+    document.getElementById("keyword").addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.isComposing) {
+        e.preventDefault();
+        runSearch();
+      }
     });
 
     function renderSection(gridId, countId, items, isShorts) {
