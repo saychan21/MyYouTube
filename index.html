@@ -545,6 +545,19 @@
       font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 6px;
     }
 
+    /* Trends */
+    .trend-panel { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+    .trend-panel .mode-switch button { height: 44px; padding: 0 18px; font-size: 15px; }
+    .trend-buttons { display: flex; gap: 8px; flex-wrap: wrap; }
+    .trend-btn { font-size: 15px; font-weight: 600; cursor: pointer; }
+    .trend-btn:hover { border-color: var(--muted); }
+    .trend-btn.active { border-color: var(--accent); background: rgba(59, 130, 246, 0.2); }
+    .trend-panel button:disabled { opacity: 0.6; cursor: wait; }
+    @media (max-width: 640px) {
+      .trend-panel .mode-switch, .trend-buttons { width: 100%; }
+      .trend-panel .mode-switch button, .trend-btn { flex: 1 1 auto; padding: 0 8px; }
+    }
+
     /* Analysis Table */
     .analysis { display: grid; grid-template-columns: minmax(0, 1fr) clamp(320px, 24vw, 440px); gap: 16px; align-items: start; margin-bottom: 34px; }
     .analysis-list, .detail { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; }
@@ -647,6 +660,20 @@
     </header>
 
     <section id="app-section" class="hidden">
+      <!-- Trends (검색어 없이 보기) -->
+      <div class="panel-card trend-panel">
+        <div class="mode-switch" role="group" aria-label="국내 해외 선택">
+          <button type="button" data-region="KR">국내</button>
+          <button type="button" data-region="US">해외</button>
+        </div>
+        <div class="trend-buttons">
+          <button type="button" class="trend-btn" data-trend="hot" title="최근 24시간에 올라온 영상을 조회수순으로">🔥 핫 트렌드</button>
+          <button type="button" class="trend-btn" data-trend="rising" title="최근 7일 영상을 시간당 조회수와 구독자 대비 조회수로">📈 급상승</button>
+          <button type="button" class="trend-btn" data-trend="chart" title="YouTube 공식 순위 (음악, 영화, 게임 위주)">🏆 인기 차트</button>
+        </div>
+        <span class="card-meta">검색어 없이 바로 봅니다. 결과는 약 1시간마다 새로 뽑습니다.</span>
+      </div>
+
       <!-- 1. Search Controls -->
       <div class="panel-card search-panel">
         <input id="keyword" type="text" autocomplete="off" placeholder="검색 키워드 입력 후 Enter (예: 중학교 수학)" />
@@ -663,9 +690,9 @@
           <option value="50">각 50개씩 (총 최대 100개)</option>
         </select>
         <select id="sortBy">
-          <option value="likes" selected>좋아요 많은순</option>
+          <option value="trending" selected>떠오르는순 (구독자 대비 조회수)</option>
+          <option value="likes">좋아요 많은순</option>
           <option value="views">조회수 많은순</option>
-          <option value="trending">떠오르는순 (구독자 대비 조회수)</option>
           <option value="subscribers">구독자 많은순</option>
           <option value="date">최신순</option>
         </select>
@@ -735,16 +762,16 @@
       <div class="panel-card quota-card">
         <div>
           <div class="card-header">
-            <span class="card-title">오늘의 YouTube API 쿼터(토큰) 사용량</span>
+            <span class="card-title">오늘 쓴 YouTube 검색 횟수</span>
             <span class="card-meta">
-              <strong id="quota-used">0</strong> / <span id="quota-limit">10,000</span> units (<span id="quota-pct">0%</span>)
+              <strong id="quota-used">0</strong> / <span id="quota-limit">100</span>회
             </span>
           </div>
           <div class="progress-track">
             <div class="progress-fill" id="quota-bar"></div>
           </div>
           <div class="quota-sub">
-            <span id="quota-last-call">최근 검색 소모: 0 units</span>
+            <span id="quota-last-call">이 브라우저에서 쓴 횟수만 셉니다.</span>
             <button class="ghost" id="reset-quota-btn" type="button">사용량 기록 초기화</button>
           </div>
           <div class="quota-sub">매일 한국 시간 오후 4~5시에 새로 시작합니다. (미국 태평양 시간 자정)</div>
@@ -752,10 +779,9 @@
 
         <div class="chart-box">
           <div class="chart-label">
-            <span>최근 7일 일간 쿼터 추이</span>
-            <span id="chart-peak">최대: 10,000</span>
+            <span>최근 7일 검색 횟수</span>
           </div>
-          <svg id="quota-chart" viewBox="0 0 360 84" width="100%" height="84" aria-label="일간 쿼터 그래프"></svg>
+          <svg id="quota-chart" viewBox="0 0 360 84" width="100%" height="84" aria-label="일간 검색 횟수 그래프"></svg>
         </div>
       </div>
 
@@ -778,9 +804,12 @@
     const GOOGLE_CLIENT_ID = "475688700483-gtjr22eprneppjn06dj5nk6f3l97ns30.apps.googleusercontent.com";
     const WORKER_URL = "https://my-yt-search-api.saychan21.workers.dev";
     const ADMIN_EMAIL = "saychan21@gmail.com";
-    const DAILY_QUOTA_LIMIT = 10000;
-    const QUOTA_STORAGE_KEY = "my_yt_quota_history_v1";
+    // 2026년 6월부터 YouTube 검색은 별도 한도(하루 100회)로 셉니다.
+    const DAILY_QUOTA_LIMIT = 100;
+    const QUOTA_STORAGE_KEY = "my_yt_search_count_v1";
     const TOKEN_STORAGE_KEY = "my_yt_google_id_token_v1";
+
+    const REGION_STORAGE_KEY = "my_yt_trend_region_v1";
 
     let idToken = "";
     let currentView = "all";
@@ -800,6 +829,8 @@
     let detailOpen = false;
     let hasSearched = false;
     let searching = false;
+    let activeTrend = null; // 버튼으로 뽑은 결과를 보는 중이면 { type, region, at }
+    let trendRegion = localStorage.getItem(REGION_STORAGE_KEY) === "US" ? "US" : "KR";
     let baselineLoading = false;
     let searchHistory = [];
     const favorites = new Map();
@@ -818,7 +849,7 @@
       document.getElementById("app-section").classList.remove("hidden");
       document.getElementById("logout-btn").classList.remove("hidden");
       document.getElementById("g_id_signin").classList.add("hidden");
-      renderQuotaUI(0);
+      renderQuotaUI();
       renderResults();
       loadLibrary();
 
@@ -839,6 +870,7 @@
       lastVideosList = [];
       lastShortsList = [];
       hasSearched = false;
+      activeTrend = null;
       setStatus(message);
       document.getElementById("app-section").classList.add("hidden");
       document.getElementById("logout-btn").classList.add("hidden");
@@ -988,20 +1020,16 @@
       localStorage.setItem(QUOTA_STORAGE_KEY, JSON.stringify(data));
     }
 
-    function estimateQuotaCost(limitPerType) {
-      const pagesNeeded = Math.max(1, Math.ceil((limitPerType * 2) / 50));
-      return pagesNeeded * 100 + pagesNeeded * 2;
-    }
-
-    function recordQuotaUsage(units) {
+    function recordSearches(count) {
+      if (!count) return;
       const history = loadQuotaHistory();
       const today = getTodayKey();
-      history[today] = (history[today] || 0) + units;
+      history[today] = (history[today] || 0) + count;
       saveQuotaHistory(history);
-      renderQuotaUI(units);
+      renderQuotaUI();
     }
 
-    function renderQuotaUI(lastCost = 0) {
+    function renderQuotaUI() {
       const history = loadQuotaHistory();
       const today = getTodayKey();
       const usedToday = history[today] || 0;
@@ -1009,11 +1037,7 @@
 
       document.getElementById("quota-used").textContent = usedToday.toLocaleString();
       document.getElementById("quota-limit").textContent = DAILY_QUOTA_LIMIT.toLocaleString();
-      document.getElementById("quota-pct").textContent = `${pct}%`;
       document.getElementById("quota-bar").style.width = `${pct}%`;
-      if (lastCost > 0) {
-        document.getElementById("quota-last-call").textContent = `최근 검색 소모: 약 ${lastCost.toLocaleString()} units`;
-      }
 
       const svg = document.getElementById("quota-chart");
       const daysArr = [];
@@ -1025,7 +1049,7 @@
         daysArr.push({ key, label, val: history[key] || 0 });
       }
 
-      const maxVal = Math.max(1000, ...daysArr.map((d) => d.val));
+      const maxVal = Math.max(10, ...daysArr.map((d) => d.val));
       const barWidth = 34;
       const gap = 16;
 
@@ -1037,7 +1061,7 @@
         return `
           <g>
             <rect x="${x}" y="${y}" width="${barWidth}" height="${h}" rx="5" fill="${fill}">
-              <title>${d.label}: ${d.val.toLocaleString()} units</title>
+              <title>${d.label}: ${d.val.toLocaleString()}회</title>
             </rect>
             <text x="${x + barWidth / 2}" y="77" text-anchor="middle" fill="#94a3b8" font-size="10">${d.label}</text>
           </g>
@@ -1047,8 +1071,7 @@
 
     document.getElementById("reset-quota-btn").addEventListener("click", () => {
       localStorage.removeItem(QUOTA_STORAGE_KEY);
-      document.getElementById("quota-last-call").textContent = "최근 검색 소모: 0 units";
-      renderQuotaUI(0);
+      renderQuotaUI();
     });
 
     /* Google Auth & Session Restoration */
@@ -1068,7 +1091,7 @@
             container,
             { theme: "filled_black", size: "medium", shape: "pill" }
           );
-          renderQuotaUI(0);
+          renderQuotaUI();
         } catch (err) {
           setStatus(`로그인 초기화 오류: ${err.message || err}`);
         }
@@ -1187,7 +1210,7 @@
         ...(body ? { body: JSON.stringify(body) } : {}),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || "요청에 실패했습니다.");
+      if (!res.ok) throw Object.assign(new Error(data.error || "요청에 실패했습니다."), { status: res.status });
       return data;
     }
 
@@ -1310,7 +1333,6 @@
         for (let i = 0; i < ids.length; i += 25) {
           const data = await callApi(`/api/channel-baseline?ids=${ids.slice(i, i + 25).join(",")}`);
           for (const [id, list] of Object.entries(data.channels || {})) baselines.set(id, { t: Date.now(), list });
-          recordQuotaUsage(data.quota_used || 0);
           renderResults();
         }
         // 오래된 것부터 정리해 최대 300개 채널만 보관
@@ -1481,13 +1503,15 @@
 
     function renderTable(rows) {
       const key = tableSort;
-      const value = (a) => (key === "views" ? a.v.views : key === "date" ? a.published : a[key]) ?? -1;
+      // "rank"는 서버가 준 순서. 순위가 없는 즐겨찾기는 점수순으로 봅니다.
+      const value = (a) => (key === "rank" ? (a.v.rank === undefined ? a.score : 1000 - a.v.rank) : key === "views" ? a.v.views : key === "date" ? a.published : a[key]) ?? -1;
       rows.sort((a, b) => value(b) - value(a));
 
-      document.getElementById("analysis-title").textContent = currentView === "favorites" ? "즐겨찾기" : "후보 영상";
+      document.getElementById("analysis-title").textContent = currentView === "favorites" ? "즐겨찾기"
+        : activeTrend ? `${TREND_LABEL[activeTrend.type]} · ${activeTrend.region === "KR" ? "국내" : "해외"}` : "후보 영상";
       const count = (name) => rows.filter((a) => a.verdict === name).length;
       document.getElementById("analysis-meta").textContent = rows.length
-        ? `전체 ${rows.length}개 · 강력 후보 ${count("strong")}개 · 좋은 후보 ${count("good")}개${baselineLoading ? " · 채널 평균 계산 중..." : ""}`
+        ? `전체 ${rows.length}개 · 강력 후보 ${count("strong")}개 · 좋은 후보 ${count("good")}개${activeTrend && currentView !== "favorites" ? ` · ${new Date(activeTrend.at).toLocaleTimeString("ko-KR", { hour: "numeric", minute: "2-digit" })} 기준` : ""}${baselineLoading ? " · 채널 평균 계산 중..." : ""}`
         : "";
 
       document.getElementById("analysis-cols").innerHTML = TABLE_COLUMNS.map((c) => c.sort
@@ -1620,21 +1644,97 @@
         `<tr><td class="c-empty" colspan="${TABLE_COLUMNS.length}">${box}</td></tr>`;
     }
 
-    // 검색이 끝나기 전에 다시 누르면 무시 (쿼터 중복 소모와 결과 뒤바뀜 방지)
-    async function runSearch() {
+    // 검색이 끝나기 전에 다시 누르면 무시 (검색 횟수 중복 소모와 결과 뒤바뀜 방지)
+    async function runExclusive(task) {
       if (searching) return;
       const btn = document.getElementById("search-btn");
-      searching = true;
-      btn.disabled = true;
-      btn.textContent = "검색 중...";
+      const setBusy = (busy) => {
+        searching = busy;
+        btn.disabled = busy;
+        btn.textContent = busy ? "검색 중..." : "검색";
+        document.querySelectorAll("[data-trend], [data-region]").forEach((b) => { b.disabled = busy; });
+      };
+      setBusy(true);
       try {
-        await performSearch();
+        await task();
       } finally {
-        searching = false;
-        btn.disabled = false;
-        btn.textContent = "검색";
+        setBusy(false);
       }
     }
+
+    const runSearch = () => runExclusive(performSearch);
+
+    /* Trends: 검색어 없이 버튼으로 보기 */
+    const TREND_LABEL = { hot: "🔥 핫 트렌드", rising: "📈 급상승", chart: "🏆 인기 차트" };
+
+    function renderTrendButtons() {
+      document.querySelectorAll("[data-region]").forEach((b) => {
+        b.classList.toggle("active", b.dataset.region === trendRegion);
+        b.setAttribute("aria-pressed", String(b.dataset.region === trendRegion));
+      });
+      document.querySelectorAll("[data-trend]").forEach((b) => {
+        b.classList.toggle("active", b.dataset.trend === activeTrend?.type);
+        b.setAttribute("aria-pressed", String(b.dataset.trend === activeTrend?.type));
+      });
+    }
+
+    async function loadTrend(type) {
+      const region = trendRegion;
+      if (currentView === "favorites" || currentView === "trending") currentView = "all";
+      detailOpen = false;
+      renderResults();
+      showSearching();
+
+      let data;
+      try {
+        data = await callApi(`/api/trends?region=${region}&type=${type}`);
+      } catch (err) {
+        if (err.status === 401 || err.status === 403) {
+          setLoggedOutUI("세션이 만료되었거나 권한이 없습니다. 다시 로그인해 주세요.");
+          renderSignInButton();
+          return;
+        }
+        alert(err.status ? err.message : "서버에 연결하지 못했습니다. 잠시 후 다시 시도해 주세요.");
+        trendRegion = activeTrend?.region || trendRegion;
+        renderTrendButtons();
+        renderResults();
+        return;
+      }
+      if (!idToken) return; // 불러오는 동안 로그아웃한 경우
+
+      const items = (data.videos || []).map((v, rank) => ({ ...v, rank }));
+      activeTrend = { type, region, at: data.fetched_at };
+      tableSort = "rank";
+      recordSearches(data.searches || 0);
+      showNewResults(items.filter((v) => !isShortsItem(v)), items.filter(isShortsItem));
+    }
+
+    function showNewResults(videos, shorts) {
+      lastVideosList = videos;
+      lastShortsList = shorts;
+      hasSearched = true;
+      triedChannels.clear();
+      selectedId = "";
+      renderTrendButtons();
+      renderResults();
+      loadBaselines([...lastVideosList, ...lastShortsList]);
+    }
+
+    document.querySelectorAll("[data-trend]").forEach((btn) => {
+      btn.addEventListener("click", () => runExclusive(() => loadTrend(btn.dataset.trend)));
+    });
+
+    document.querySelectorAll("[data-region]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (searching || btn.dataset.region === trendRegion) return;
+        trendRegion = btn.dataset.region;
+        localStorage.setItem(REGION_STORAGE_KEY, trendRegion);
+        renderTrendButtons();
+        if (activeTrend) runExclusive(() => loadTrend(activeTrend.type));
+      });
+    });
+
+    renderTrendButtons();
 
     async function performSearch() {
       if (!idToken) {
@@ -1696,18 +1796,11 @@
       const shorts = allItems.filter(isShortsItem).slice(0, limitPerType);
       const videos = allItems.filter((v) => !isShortsItem(v)).slice(0, limitPerType);
 
-      lastVideosList = videos;
-      lastShortsList = shorts;
-
-      const cost = typeof data.quota_used === "number" ? data.quota_used : estimateQuotaCost(limitPerType);
-      recordQuotaUsage(cost);
-
-      hasSearched = true;
-      triedChannels.clear();
-      selectedId = "";
+      recordSearches(data.searches ?? 1);
+      activeTrend = null;
+      if (tableSort === "rank") tableSort = "score";
       addHistoryLocally(q);
-      renderResults();
-      loadBaselines([...lastVideosList, ...lastShortsList]);
+      showNewResults(videos, shorts);
     }
 
     document.getElementById("search-btn").addEventListener("click", runSearch);
