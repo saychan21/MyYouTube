@@ -12,6 +12,8 @@ let env;
 let fetchCount;
 let google; // 가짜 Google 토큰 → 응답 내용
 let failYouTubeVideos;
+let searchPages; // 검색어 없는 검색이 돌려줄 페이지별 영상
+let searchError;
 
 function fakeKV() {
   const data = new Map();
@@ -54,9 +56,19 @@ async function fakeFetch(input) {
   const ids = (url.searchParams.get("id") || "").split(",");
   switch (url.pathname) {
     case "/youtube/v3/search":
+      if (searchError) return json({ error: { errors: [{ reason: searchError }] } }, 403);
+      if (searchPages) {
+        const n = Number(url.searchParams.get("pageToken") || 0);
+        return json({
+          items: searchPages[n].map((v) => ({ id: { videoId: v.id } })),
+          ...(searchPages[n + 1] ? { nextPageToken: String(n + 1) } : {}),
+        });
+      }
       return json({ items: ["aaaaaaaaaaa", "bbbbbbbbbbb"].map((videoId) => ({ id: { videoId } })) });
     case "/youtube/v3/videos":
       if (failYouTubeVideos) return json({}, 500);
+      if (url.searchParams.get("chart")) return json({ items: [trendItem({ id: "chart000001" })] });
+      if (searchPages) return json({ items: ids.map((id) => trendItem(searchPages.flat().find((v) => v.id === id))) });
       return json({
         items: ids.map((id, i) => ({
           id,
@@ -78,6 +90,13 @@ async function fakeFetch(input) {
   }
   throw new Error(`예상하지 못한 호출: ${url}`);
 }
+
+const trendItem = ({ id, title = "제목", hoursAgo = 10, views = 1000 }) => ({
+  id,
+  snippet: { title, channelId: channelId(1), publishedAt: new Date(START - hoursAgo * 3600000).toISOString() },
+  statistics: { viewCount: String(views) },
+  contentDetails: { duration: "PT5M" },
+});
 
 const channelId = (n) => `UC${String(n).padStart(22, "0")}`;
 
@@ -109,6 +128,8 @@ beforeEach(() => {
   globalThis.fetch = fakeFetch;
   fetchCount = 0;
   failYouTubeVideos = false;
+  searchPages = null;
+  searchError = null;
   const info = (email, extra) => ({ email, email_verified: "true", aud: "client-id", ...extra });
   google = {
     "g-admin": info(ADMIN),
@@ -194,7 +215,7 @@ test("검색하면 결과와 함께 검색어가 기록되고 지울 수 있다"
   const path = `/api/search?q=${encodeURIComponent("중학교 수학")}`;
   const { status, body } = await call(path, { token });
   assert.equal(status, 200);
-  assert.equal(body.quota_used, 102);
+  assert.equal(body.searches, 1);
   assert.deepEqual(body.videos.map((v) => [v.id, v.is_shorts, v.subscribers]), [
     ["aaaaaaaaaaa", false, 500],
     ["bbbbbbbbbbb", true, 500],
@@ -223,4 +244,58 @@ test("영상 조회에 실패한 채널은 기준값에서 뺀다", async () => 
   const { status, body } = await call(`/api/channel-baseline?ids=${channelId(1)}`, { token });
   assert.equal(status, 200);
   assert.deepEqual(body.channels, {});
+});
+
+test("핫 트렌드는 조회수순이고, 저장된 결과는 검색 횟수를 쓰지 않는다", async () => {
+  const token = await login("g-user");
+  searchPages = [[
+    { id: "kr000000001", views: 100 },
+    { id: "en000000001", title: "English", views: 999 },
+    { id: "kr000000002", views: 500 },
+  ]];
+  const get = async (region) => (await call(`/api/trends?region=${region}&type=hot`, { token })).body;
+  const first = await get("KR");
+  assert.deepEqual(first.videos.map((v) => v.id), ["kr000000002", "kr000000001"]);
+  assert.equal(first.searches, 1);
+  fetchCount = 0;
+  const second = await get("KR");
+  assert.deepEqual(second.videos, first.videos);
+  assert.deepEqual([second.searches, fetchCount], [0, 0]);
+  assert.deepEqual((await get("US")).videos.map((v) => v.id), ["en000000001"]);
+});
+
+test("국내 영상이 모자라면 최대 3번까지만 검색한다", async () => {
+  const token = await login("g-user");
+  searchPages = Array.from({ length: 5 }, (_, i) => [{ id: `kr00000000${i}` }, { id: `en00000000${i}`, title: "English" }]);
+  const { body } = await call("/api/trends?region=KR&type=hot", { token });
+  assert.equal(body.searches, 3);
+  assert.equal(body.videos.length, 3);
+});
+
+test("급상승은 누적 조회수보다 빠르게 오르는 영상을 위에 둔다", async () => {
+  const token = await login("g-user");
+  searchPages = [[
+    { id: "slow0000001", hoursAgo: 160, views: 100000 },
+    { id: "fast0000001", hoursAgo: 5, views: 50000 },
+  ]];
+  const { body } = await call("/api/trends?region=KR&type=rising", { token });
+  assert.deepEqual(body.videos.map((v) => v.id), ["fast0000001", "slow0000001"]);
+});
+
+test("인기 차트는 검색 횟수를 쓰지 않고, 잘못된 요청은 거부한다", async () => {
+  const token = await login("g-user");
+  const { body } = await call("/api/trends?region=US&type=chart", { token });
+  assert.deepEqual([body.videos[0].id, body.searches], ["chart000001", 0]);
+  assert.equal((await call("/api/trends?region=JP&type=hot", { token })).status, 400);
+  assert.equal((await call("/api/trends?region=KR&type=x", { token })).status, 400);
+  assert.equal((await call("/api/trends?region=KR&type=hot")).status, 401);
+});
+
+test("YouTube 한도 초과가 로그아웃(403)으로 이어지지 않는다", async () => {
+  const token = await login("g-user");
+  searchError = "quotaExceeded";
+  assert.equal((await call("/api/search?q=a", { token })).status, 429);
+  assert.equal((await call("/api/trends?region=KR&type=hot", { token })).status, 429);
+  searchError = "forbidden";
+  assert.equal((await call("/api/search?q=a", { token })).status, 502);
 });
