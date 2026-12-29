@@ -14,6 +14,8 @@ let google; // 가짜 Google 토큰 → 응답 내용
 let failYouTubeVideos;
 let searchPages; // 검색어 없는 검색이 돌려줄 페이지별 영상
 let searchError;
+let searchCalls;
+let player; // 영상별 화면 크기
 
 function fakeKV() {
   const data = new Map();
@@ -58,23 +60,30 @@ async function fakeFetch(input) {
     case "/youtube/v3/search":
       if (searchError) return json({ error: { errors: [{ reason: searchError }] } }, 403);
       if (searchPages) {
+        if (searchPages.byTopic) {
+          const key = url.searchParams.get("q") ? "economy" : url.searchParams.get("videoCategoryId") ? "news" : "all";
+          const list = searchPages.byTopic[key];
+          return list ? json({ items: list.map((v) => ({ id: { videoId: v.id } })) }) : json({}, 500);
+        }
         const n = Number(url.searchParams.get("pageToken") || 0);
         return json({
           items: searchPages[n].map((v) => ({ id: { videoId: v.id } })),
           ...(searchPages[n + 1] ? { nextPageToken: String(n + 1) } : {}),
         });
       }
-      return json({ items: ["aaaaaaaaaaa", "bbbbbbbbbbb"].map((videoId) => ({ id: { videoId } })) });
+      searchCalls.push(Object.fromEntries(url.searchParams));
+      return json({ items: ["aaaaaaaaaaa", url.searchParams.get("videoDuration") ? "ccccccccccc" : "bbbbbbbbbbb"].map((videoId) => ({ id: { videoId } })) });
     case "/youtube/v3/videos":
       if (failYouTubeVideos) return json({}, 500);
       if (url.searchParams.get("chart")) return json({ items: [trendItem({ id: "chart000001" })] });
-      if (searchPages) return json({ items: ids.map((id) => trendItem(searchPages.flat().find((v) => v.id === id))) });
+      if (searchPages) return json({ items: ids.map((id) => trendItem((searchPages.byTopic ? Object.values(searchPages.byTopic) : searchPages).flat().find((v) => v?.id === id))) });
       return json({
         items: ids.map((id, i) => ({
           id,
           snippet: { title: `영상 ${id}`, channelId: channelId(1), publishedAt: "2025-12-30T00:00:00Z" },
           statistics: { viewCount: String(1000 + i), likeCount: "10" },
-          contentDetails: { duration: id === "bbbbbbbbbbb" ? "PT45S" : "PT10M" },
+          contentDetails: { duration: id === "bbbbbbbbbbb" ? "PT45S" : player[id] ? "PT2M42S" : "PT10M" },
+          player: player[id],
         })),
       });
     case "/youtube/v3/channels":
@@ -91,9 +100,9 @@ async function fakeFetch(input) {
   throw new Error(`예상하지 못한 호출: ${url}`);
 }
 
-const trendItem = ({ id, title = "제목", hoursAgo = 10, views = 1000 }) => ({
+const trendItem = ({ id, title = "제목", hoursAgo = 10, views = 1000, categoryId = "22" }) => ({
   id,
-  snippet: { title, channelId: channelId(1), publishedAt: new Date(START - hoursAgo * 3600000).toISOString() },
+  snippet: { title, categoryId, channelId: channelId(1), publishedAt: new Date(START - hoursAgo * 3600000).toISOString() },
   statistics: { viewCount: String(views) },
   contentDetails: { duration: "PT5M" },
 });
@@ -130,6 +139,8 @@ beforeEach(() => {
   failYouTubeVideos = false;
   searchPages = null;
   searchError = null;
+  searchCalls = [];
+  player = {};
   const info = (email, extra) => ({ email, email_verified: "true", aud: "client-id", ...extra });
   google = {
     "g-admin": info(ADMIN),
@@ -215,16 +226,32 @@ test("검색하면 결과와 함께 검색어가 기록되고 지울 수 있다"
   const path = `/api/search?q=${encodeURIComponent("중학교 수학")}`;
   const { status, body } = await call(path, { token });
   assert.equal(status, 200);
-  assert.equal(body.searches, 1);
+  assert.equal(body.searches, 2);
   assert.deepEqual(body.videos.map((v) => [v.id, v.is_shorts, v.subscribers]), [
     ["aaaaaaaaaaa", false, 500],
+    ["ccccccccccc", false, 500],
     ["bbbbbbbbbbb", true, 500],
+  ]);
+  assert.deepEqual(searchCalls.map((c) => [c.order, c.maxResults, c.videoDuration]), [
+    ["relevance", "50", undefined],
+    ["relevance", "50", "medium"],
   ]);
   await call(path, { token });
   const history = async () => (await call("/api/library", { token })).body.history;
   assert.deepEqual((await history()).map(({ q, n }) => ({ q, n })), [{ q: "중학교 수학", n: 2 }]);
   await call("/api/history", { token, method: "DELETE", body: { q: "중학교 수학" } });
   assert.deepEqual(await history(), []);
+});
+
+test("3분 이하 세로 영상은 쇼츠, 가로 영상은 일반으로 나눈다", async () => {
+  const token = await login("g-user");
+  player = {
+    aaaaaaaaaaa: { embedWidth: "405", embedHeight: "720" },
+    ccccccccccc: { embedWidth: "1280", embedHeight: "720" },
+  };
+  const { body } = await call("/api/search?q=a", { token });
+  assert.deepEqual(body.regularVideos.map((v) => v.id), ["ccccccccccc"]);
+  assert.deepEqual(body.shortsVideos.map((v) => v.id).sort(), ["aaaaaaaaaaa", "bbbbbbbbbbb"]);
 });
 
 test("채널 분석은 외부 호출 50회 한도를 넘지 않는다", async () => {
@@ -256,7 +283,7 @@ test("핫 트렌드는 조회수순이고, 저장된 결과는 검색 횟수를 
   const get = async (region) => (await call(`/api/trends?region=${region}&type=hot`, { token })).body;
   const first = await get("KR");
   assert.deepEqual(first.videos.map((v) => v.id), ["kr000000002", "kr000000001"]);
-  assert.equal(first.searches, 1);
+  assert.equal(first.searches, 3);
   fetchCount = 0;
   const second = await get("KR");
   assert.deepEqual(second.videos, first.videos);
@@ -264,10 +291,30 @@ test("핫 트렌드는 조회수순이고, 저장된 결과는 검색 횟수를 
   assert.deepEqual((await get("US")).videos.map((v) => v.id), ["en000000001"]);
 });
 
+test("핫 트렌드는 경제와 뉴스를 번갈아 먼저 보여 준다", async () => {
+  const token = await login("g-user");
+  const economy = [{ id: "eco00000001", title: "금리 인하 전망", views: 10 }, { id: "eco00000002", title: "코스피 급등", views: 20 }];
+  const news = [1, 2, 3].map((n) => ({ id: `news000000${n}`, title: "속보", views: n * 1000, categoryId: "25" }));
+  const all = [{ id: "music000001", title: "뮤직비디오", views: 999999 }, news[2]];
+  searchPages = { byTopic: { economy, news, all } };
+  const first = (await call("/api/trends?region=KR&type=hot", { token })).body;
+  assert.deepEqual(first.videos.map((v) => [v.id, v.topic]), [
+    ["eco00000002", "economy"], ["news0000003", "news"], ["eco00000001", "economy"],
+    ["news0000002", "news"], ["news0000001", "news"], ["music000001", ""],
+  ]);
+
+  // 한 가지 검색이 실패해도 나머지는 보여 줍니다.
+  env.ALLOWED_USERS_KV.data.delete("trend:v2:KR:hot");
+  searchPages = { byTopic: { economy: null, news, all } };
+  const partial = (await call("/api/trends?region=KR&type=hot", { token })).body;
+  assert.equal(partial.searches, 2);
+  assert.equal(partial.videos.length, 4);
+});
+
 test("국내 영상이 모자라면 최대 3번까지만 검색한다", async () => {
   const token = await login("g-user");
   searchPages = Array.from({ length: 5 }, (_, i) => [{ id: `kr00000000${i}` }, { id: `en00000000${i}`, title: "English" }]);
-  const { body } = await call("/api/trends?region=KR&type=hot", { token });
+  const { body } = await call("/api/trends?region=KR&type=rising", { token });
   assert.equal(body.searches, 3);
   assert.equal(body.videos.length, 3);
 });

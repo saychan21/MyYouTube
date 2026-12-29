@@ -157,30 +157,25 @@ export default {
       }
 
       const publishedAfter = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
-      const ytOrder = sortBy === "date" ? "date" : "viewCount";
-      const fetchCount = Math.min(50, Math.max(20, perType * 2));
+      const params = {
+        part: "snippet",
+        q,
+        type: "video",
+        // 좋아요/구독자/떠오르는순은 YouTube 관련도순으로 넉넉히 받은 뒤 아래에서 직접 정렬합니다.
+        order: { date: "date", views: "viewCount" }[sortBy] || "relevance",
+        publishedAfter,
+        regionCode: "KR",
+        relevanceLanguage: "ko",
+        maxResults: "50",
+      };
 
-      // (a) search.list (하루 100회 한도)
-      const searchUrl = new URL("https://www.googleapis.com/youtube/v3/search");
-      searchUrl.searchParams.set("key", env.YT_API_KEY);
-      searchUrl.searchParams.set("q", q);
-      searchUrl.searchParams.set("part", "snippet");
-      searchUrl.searchParams.set("type", "video");
-      searchUrl.searchParams.set("order", ytOrder);
-      searchUrl.searchParams.set("publishedAfter", publishedAfter);
-      searchUrl.searchParams.set("regionCode", "KR");
-      searchUrl.searchParams.set("relevanceLanguage", "ko");
-      searchUrl.searchParams.set("maxResults", String(fetchCount));
-
+      // 한 번만 검색하면 쇼츠가 대부분을 차지하므로 4~20분 영상을 따로 한 번 더 찾습니다. (하루 100회 한도 중 2회)
       let enriched;
+      let searches;
       try {
-        const searchData = await youtubeGet(searchUrl);
-        const videoIds = (searchData.items || []).map((item) => item?.id?.videoId).filter(Boolean);
-        if (videoIds.length === 0) {
-          return jsonResponse({ videos: [], searches: 1, quota_used: 0 }, 200, corsHeaders);
-        }
-        // (b) 영상 상세 (c) 구독자 수
-        enriched = await addChannelInfo(env, await fetchVideos(env, { id: videoIds.join(",") }));
+        const pages = await searchAll(env, [params, { ...params, videoDuration: "medium" }]);
+        searches = pages.length;
+        enriched = await fetchVideosByIds(env, videoIdsOf(pages));
       } catch (err) {
         return youtubeErrorResponse(err, corsHeaders);
       }
@@ -210,7 +205,7 @@ export default {
           videos: [...videosSorted, ...shortsSorted],
           regularVideos: videosSorted,
           shortsVideos: shortsSorted,
-          searches: 1,
+          searches,
           quota_used: 2,
         },
         200,
@@ -251,20 +246,58 @@ function youtubeUrl(env, path, params) {
   return u;
 }
 
+// 여러 검색을 동시에 하고, 일부가 실패하면 성공한 것만 씁니다.
+async function searchAll(env, list) {
+  const settled = await Promise.allSettled(list.map((params) => youtubeGet(youtubeUrl(env, "search", params))));
+  const pages = settled.filter((r) => r.status === "fulfilled").map((r) => r.value);
+  if (!pages.length) throw settled[0].reason;
+  for (const r of settled) if (r.status === "rejected") console.error("검색 일부 실패", String(r.reason));
+  return pages;
+}
+
+function videoIdsOf(pages) {
+  return [...new Set(pages.flatMap((p) => p.items || []).map((i) => i?.id?.videoId).filter(Boolean))];
+}
+
+async function fetchVideosByIds(env, ids) {
+  const batches = [];
+  for (let i = 0; i < ids.length; i += 50) batches.push(ids.slice(i, i + 50));
+  const lists = await Promise.all(
+    batches.map(async (batch) => addChannelInfo(env, await fetchVideos(env, { id: batch.join(",") })))
+  );
+  return lists.flat();
+}
+
+/* 쇼츠 구분: API에 쇼츠 여부가 없어 길이와 화면 비율로 판단합니다.
+   60초 이하이거나, 3분 이하이면서 세로 화면이면 쇼츠로 봅니다.
+   화면 크기는 player 파트에 maxHeight를 함께 요청해야 받을 수 있습니다. */
+const PLAYER_SIZE = { maxHeight: "720" };
+
+function isShortsVideo(item) {
+  const sec = parseIsoDurationToSec(item.contentDetails?.duration);
+  if (sec === null) return false;
+  const width = Number(item.player?.embedWidth || 0);
+  const height = Number(item.player?.embedHeight || 0);
+  return sec <= 60 || (sec <= 180 && width > 0 && height > width);
+}
+
 async function fetchVideos(env, params) {
-  const data = await youtubeGet(youtubeUrl(env, "videos", { part: "snippet,statistics,contentDetails", ...params }));
+  const data = await youtubeGet(
+    youtubeUrl(env, "videos", { part: "snippet,statistics,contentDetails,player", ...PLAYER_SIZE, ...params })
+  );
   return (data.items || []).map((item) => {
     const snippet = item.snippet || {};
     const stats = item.statistics || {};
     const durationIso = item.contentDetails?.duration || "";
     const durationSec = parseIsoDurationToSec(durationIso);
-    const isShorts = durationSec !== null && durationSec <= 60;
+    const isShorts = isShortsVideo(item);
 
     return {
       id: item.id,
       title: snippet.title || "",
       channelId: snippet.channelId || "",
       channel: snippet.channelTitle || "",
+      category: snippet.categoryId || "",
       published_at: (snippet.publishedAt || "").slice(0, 10),
       published_ts: snippet.publishedAt || "",
       views: Number(stats.viewCount || 0),
@@ -332,13 +365,13 @@ async function handleTrends(env, url, corsHeaders) {
   }
 
   const kv = env.ALLOWED_USERS_KV;
-  const cacheKey = `trend:v1:${region}:${type}`;
+  const cacheKey = `trend:v2:${region}:${type}`;
   const saved = kv ? await kv.get(cacheKey).catch(() => null) : null;
   if (saved) return jsonResponse({ ...JSON.parse(saved), searches: 0 }, 200, corsHeaders);
 
   let result;
   try {
-    result = type === "chart" ? await fetchChart(env, region) : await fetchTrend(env, region, type);
+    result = await { hot: fetchHot, rising: fetchRising, chart: fetchChart }[type](env, region);
   } catch (err) {
     return youtubeErrorResponse(err, corsHeaders);
   }
@@ -357,18 +390,61 @@ async function fetchChart(env, region) {
   return { videos: await addChannelInfo(env, videos), searches: 0 };
 }
 
-async function fetchTrend(env, region, type) {
-  const now = Date.now();
-  const hours = type === "hot" ? 24 : 7 * 24;
-  const params = {
+function trendSearchParams(region, hours) {
+  return {
     part: "snippet",
     type: "video",
     order: "viewCount",
-    publishedAfter: new Date(now - hours * 3600000).toISOString(),
+    publishedAfter: new Date(Date.now() - hours * 3600000).toISOString(),
     regionCode: region,
     relevanceLanguage: region === "KR" ? "ko" : "en",
     maxResults: "50",
   };
+}
+
+/* 핫 트렌드: 경제·재테크와 뉴스·이슈를 따로 찾아 먼저 보여 주고, 나머지 분야를 뒤에 붙입니다. */
+const NEWS_CATEGORY = "25"; // YouTube의 "뉴스/정치"
+const TOPIC_MAX_ITEMS = 20;
+const ECONOMY_QUERY = {
+  KR: "경제|재테크|주식|증시|금리|환율|부동산|투자",
+  US: "economy|stock market|investing|inflation|interest rates|federal reserve",
+};
+const ECONOMY_WORDS =
+  /경제|재테크|주식|증시|주가|코스피|코스닥|나스닥|금리|환율|부동산|집값|청약|투자|물가|인플레|연준|비트코인|가상화폐|암호화폐|ETF|배당|연금|관세|\b(econom(y|ic|ics)|stocks?|stock market|invest(ing|ors?|ment)|inflation|recession|interest rates?|federal reserve|nasdaq|wall street|bitcoin|crypto|tariffs?|housing market)\b/i;
+const ENGLISH_NEWS_COUNTRIES = ["US", "GB", "CA", "AU"];
+
+function trendTopic(v, region) {
+  if (region === "US" && !ENGLISH_NEWS_COUNTRIES.includes(v.country)) return "";
+  if (ECONOMY_WORDS.test(v.title)) return "economy";
+  return v.category === NEWS_CATEGORY ? "news" : "";
+}
+
+async function fetchHot(env, region) {
+  const base = trendSearchParams(region, 24);
+  const pages = await searchAll(env, [
+    { ...base, q: ECONOMY_QUERY[region] },
+    { ...base, videoCategoryId: NEWS_CATEGORY },
+    base,
+  ]);
+  const videos = (await fetchVideosByIds(env, videoIdsOf(pages)))
+    .filter((v) => isKoreanVideo(v) === (region === "KR"))
+    .map((v) => ({ ...v, topic: trendTopic(v, region) }))
+    .sort((a, b) => b.views - a.views);
+
+  // 경제 영상이 조회수가 큰 뉴스에 밀리지 않도록 번갈아 놓습니다.
+  const pick = (topic) => videos.filter((v) => v.topic === topic).slice(0, TOPIC_MAX_ITEMS);
+  const [economy, news] = [pick("economy"), pick("news")];
+  const first = [];
+  for (let i = 0; i < Math.max(economy.length, news.length); i++) {
+    if (economy[i]) first.push(economy[i]);
+    if (news[i]) first.push(news[i]);
+  }
+  return { videos: [...first, ...videos.filter((v) => !v.topic)], searches: pages.length };
+}
+
+async function fetchRising(env, region) {
+  const now = Date.now();
+  const params = trendSearchParams(region, 7 * 24);
 
   const found = new Map();
   let searches = 0;
@@ -391,8 +467,7 @@ async function fetchTrend(env, region, type) {
     }
   } while (pageToken && found.size < TREND_ENOUGH && searches < TREND_MAX_PAGES);
 
-  const rank = type === "hot" ? (v) => v.views : (v) => risingScore(v, now);
-  return { videos: [...found.values()].sort((a, b) => rank(b) - rank(a)), searches };
+  return { videos: [...found.values()].sort((a, b) => risingScore(b, now) - risingScore(a, now)), searches };
 }
 
 function parseEnvEmails(env) {
@@ -619,13 +694,16 @@ async function handleChannelBaseline(env, url, corsHeaders) {
   await Promise.all(
     batches.map(async (batch) => {
       try {
-        const data = await callYouTube("videos", { part: "statistics,contentDetails", id: batch.join(",") });
+        const data = await callYouTube("videos", {
+          part: "statistics,contentDetails,player",
+          ...PLAYER_SIZE,
+          id: batch.join(","),
+        });
         for (const item of data.items || []) {
-          const sec = parseIsoDurationToSec(item.contentDetails?.duration);
           channels[owner.get(item.id)]?.push({
             id: item.id,
             views: Number(item.statistics?.viewCount || 0),
-            shorts: sec !== null && sec <= 60,
+            shorts: isShortsVideo(item),
           });
         }
       } catch (err) {
