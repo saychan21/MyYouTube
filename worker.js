@@ -131,6 +131,11 @@ export default {
       return handleChannelBaseline(env, url, corsHeaders);
     }
 
+    // 검색어 없이 보는 핫 트렌드 / 급상승 / 인기 차트
+    if (url.pathname === "/api/trends") {
+      return handleTrends(env, url, corsHeaders);
+    }
+
     // 2. 검색 API (/api/search) - 검색 버튼 클릭 또는 Enter 시 실행
     if (url.pathname === "/api/search") {
       const q = (url.searchParams.get("q") || "").trim();
@@ -155,7 +160,7 @@ export default {
       const ytOrder = sortBy === "date" ? "date" : "viewCount";
       const fetchCount = Math.min(50, Math.max(20, perType * 2));
 
-      // (a) search.list (100 units)
+      // (a) search.list (하루 100회 한도)
       const searchUrl = new URL("https://www.googleapis.com/youtube/v3/search");
       searchUrl.searchParams.set("key", env.YT_API_KEY);
       searchUrl.searchParams.set("q", q);
@@ -167,82 +172,18 @@ export default {
       searchUrl.searchParams.set("relevanceLanguage", "ko");
       searchUrl.searchParams.set("maxResults", String(fetchCount));
 
-      const searchRes = await fetch(searchUrl.toString());
-      const searchData = await searchRes.json();
-      if (!searchRes.ok) {
-        return jsonResponse({ error: "YouTube 검색 실패", details: searchData }, searchRes.status, corsHeaders);
-      }
-
-      const videoIds = (searchData.items || [])
-        .map((item) => item?.id?.videoId)
-        .filter(Boolean);
-
-      if (videoIds.length === 0) {
-        return jsonResponse({ videos: [], quota_used: 100 }, 200, corsHeaders);
-      }
-
-      // (b) videos.list (1 unit) - 조회수, 좋아요수, 영상길이, 채널ID
-      const videosUrl = new URL("https://www.googleapis.com/youtube/v3/videos");
-      videosUrl.searchParams.set("key", env.YT_API_KEY);
-      videosUrl.searchParams.set("part", "snippet,statistics,contentDetails");
-      videosUrl.searchParams.set("id", videoIds.join(","));
-
-      const videosRes = await fetch(videosUrl.toString());
-      const videosData = await videosRes.json();
-      if (!videosRes.ok) {
-        return jsonResponse({ error: "영상 상세 조회 실패", details: videosData }, videosRes.status, corsHeaders);
-      }
-
-      const rawVideos = (videosData.items || []).map((item) => {
-        const snippet = item.snippet || {};
-        const stats = item.statistics || {};
-        const durationIso = item.contentDetails?.duration || "";
-        const durationSec = parseIsoDurationToSec(durationIso);
-        const isShorts = durationSec !== null && durationSec <= 60;
-
-        return {
-          id: item.id,
-          title: snippet.title || "",
-          channelId: snippet.channelId || "",
-          channel: snippet.channelTitle || "",
-          published_at: (snippet.publishedAt || "").slice(0, 10),
-          published_ts: snippet.publishedAt || "",
-          views: Number(stats.viewCount || 0),
-          likes: Number(stats.likeCount || 0),
-          subscribers: 0,
-          duration: durationIso,
-          duration_sec: durationSec,
-          is_shorts: isShorts,
-          url: isShorts
-            ? `https://www.youtube.com/shorts/${item.id}`
-            : `https://www.youtube.com/watch?v=${item.id}`,
-          thumbnail: snippet.thumbnails?.medium?.url || snippet.thumbnails?.default?.url || "",
-        };
-      });
-
-      // (c) channels.list (1 unit) - 구독자수 조회
-      const uniqueChannelIds = [...new Set(rawVideos.map((v) => v.channelId).filter(Boolean))];
-      const subMap = new Map();
-
-      if (uniqueChannelIds.length > 0) {
-        const channelsUrl = new URL("https://www.googleapis.com/youtube/v3/channels");
-        channelsUrl.searchParams.set("key", env.YT_API_KEY);
-        channelsUrl.searchParams.set("part", "statistics");
-        channelsUrl.searchParams.set("id", uniqueChannelIds.join(","));
-
-        const channelsRes = await fetch(channelsUrl.toString());
-        const channelsData = await channelsRes.json();
-        if (channelsRes.ok) {
-          for (const ch of channelsData.items || []) {
-            subMap.set(ch.id, Number(ch.statistics?.subscriberCount || 0));
-          }
+      let enriched;
+      try {
+        const searchData = await youtubeGet(searchUrl);
+        const videoIds = (searchData.items || []).map((item) => item?.id?.videoId).filter(Boolean);
+        if (videoIds.length === 0) {
+          return jsonResponse({ videos: [], searches: 1, quota_used: 0 }, 200, corsHeaders);
         }
+        // (b) 영상 상세 (c) 구독자 수
+        enriched = await addChannelInfo(env, await fetchVideos(env, { id: videoIds.join(",") }));
+      } catch (err) {
+        return youtubeErrorResponse(err, corsHeaders);
       }
-
-      const enriched = rawVideos.map((v) => ({
-        ...v,
-        subscribers: subMap.get(v.channelId) ?? 0,
-      }));
 
       // 조건별 정렬
       const sortFn = (a, b) => {
@@ -269,7 +210,8 @@ export default {
           videos: [...videosSorted, ...shortsSorted],
           regularVideos: videosSorted,
           shortsVideos: shortsSorted,
-          quota_used: 102,
+          searches: 1,
+          quota_used: 2,
         },
         200,
         corsHeaders
@@ -279,6 +221,179 @@ export default {
     return jsonResponse({ error: "Not found" }, 404, corsHeaders);
   },
 };
+
+/* YouTube 호출 공통 */
+class YouTubeError extends Error {
+  constructor(status, reason) {
+    super(`YouTube ${status} ${reason}`);
+    this.quota = status === 429 || /quota|rateLimit/i.test(reason);
+  }
+}
+
+async function youtubeGet(url) {
+  const res = await fetch(url.toString());
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new YouTubeError(res.status, String(data?.error?.errors?.[0]?.reason || data?.error?.status || ""));
+  return data;
+}
+
+// YouTube의 401/403을 그대로 돌려주면 화면이 로그아웃으로 처리하므로 429/502로 바꿉니다.
+function youtubeErrorResponse(err, corsHeaders) {
+  console.error("YouTube 조회 실패", String(err));
+  return err.quota
+    ? jsonResponse({ error: "오늘 쓸 수 있는 YouTube 검색 횟수를 모두 썼습니다. 한국 시간 오후 4~5시에 다시 채워집니다." }, 429, corsHeaders)
+    : jsonResponse({ error: "YouTube에서 영상을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요." }, 502, corsHeaders);
+}
+
+function youtubeUrl(env, path, params) {
+  const u = new URL(`https://www.googleapis.com/youtube/v3/${path}`);
+  for (const [k, v] of Object.entries({ ...params, key: env.YT_API_KEY })) u.searchParams.set(k, v);
+  return u;
+}
+
+async function fetchVideos(env, params) {
+  const data = await youtubeGet(youtubeUrl(env, "videos", { part: "snippet,statistics,contentDetails", ...params }));
+  return (data.items || []).map((item) => {
+    const snippet = item.snippet || {};
+    const stats = item.statistics || {};
+    const durationIso = item.contentDetails?.duration || "";
+    const durationSec = parseIsoDurationToSec(durationIso);
+    const isShorts = durationSec !== null && durationSec <= 60;
+
+    return {
+      id: item.id,
+      title: snippet.title || "",
+      channelId: snippet.channelId || "",
+      channel: snippet.channelTitle || "",
+      published_at: (snippet.publishedAt || "").slice(0, 10),
+      published_ts: snippet.publishedAt || "",
+      views: Number(stats.viewCount || 0),
+      likes: Number(stats.likeCount || 0),
+      subscribers: 0,
+      duration: durationIso,
+      duration_sec: durationSec,
+      is_shorts: isShorts,
+      url: isShorts
+        ? `https://www.youtube.com/shorts/${item.id}`
+        : `https://www.youtube.com/watch?v=${item.id}`,
+      thumbnail: snippet.thumbnails?.medium?.url || snippet.thumbnails?.default?.url || "",
+    };
+  });
+}
+
+// 구독자 수와 채널 국가를 채웁니다. 실패해도 영상은 보여 줍니다.
+async function addChannelInfo(env, videos) {
+  const ids = [...new Set(videos.map((v) => v.channelId).filter(Boolean))];
+  const info = new Map();
+  if (ids.length > 0) {
+    try {
+      const data = await youtubeGet(youtubeUrl(env, "channels", { part: "snippet,statistics", id: ids.join(",") }));
+      for (const ch of data.items || []) {
+        info.set(ch.id, {
+          subscribers: Number(ch.statistics?.subscriberCount || 0),
+          country: ch.snippet?.country || "",
+        });
+      }
+    } catch (err) {
+      console.error("채널 정보 조회 실패", String(err));
+    }
+  }
+  return videos.map((v) => ({ ...v, subscribers: 0, country: "", ...info.get(v.channelId) }));
+}
+
+/* 핫 트렌드 / 급상승 / 인기 차트
+   YouTube의 mostPopular 차트는 음악·영화·게임 위주라서, 앞의 두 가지는 최근 영상을 검색해 직접 고릅니다. */
+const TREND_CACHE_SEC = 60 * 60;
+const TREND_MAX_PAGES = 3; // 한 번 새로 뽑을 때 쓰는 최대 검색 횟수
+const TREND_ENOUGH = 20;
+const TREND_MAX_ITEMS = 50;
+const HANGUL = /[\uAC00-\uD7A3]/;
+
+function isKoreanVideo(v) {
+  return v.country === "KR" || HANGUL.test(`${v.title} ${v.channel}`);
+}
+
+// 시간당 조회수와 구독자 대비 조회수를 함께 봅니다. (화면의 점수와 같은 기준값)
+function risingScore(v, now) {
+  const scale = (x, full) => Math.min(1, Math.log(1 + x) / Math.log(1 + full));
+  const hours = Math.max(1, (now - Date.parse(v.published_ts)) / 3600000 || Infinity);
+  const speed = Math.log(1 + v.views / hours);
+  return speed * (0.5 + 0.5 * scale(subscriberRatio(v), 5));
+}
+
+async function handleTrends(env, url, corsHeaders) {
+  const region = url.searchParams.get("region") || "";
+  const type = url.searchParams.get("type") || "";
+  if (!["KR", "US"].includes(region) || !["hot", "rising", "chart"].includes(type)) {
+    return jsonResponse({ error: "올바르지 않은 요청입니다." }, 400, corsHeaders);
+  }
+  if (!env.YT_API_KEY) {
+    return jsonResponse({ error: "서버에 YT_API_KEY가 설정되지 않았습니다." }, 500, corsHeaders);
+  }
+
+  const kv = env.ALLOWED_USERS_KV;
+  const cacheKey = `trend:v1:${region}:${type}`;
+  const saved = kv ? await kv.get(cacheKey).catch(() => null) : null;
+  if (saved) return jsonResponse({ ...JSON.parse(saved), searches: 0 }, 200, corsHeaders);
+
+  let result;
+  try {
+    result = type === "chart" ? await fetchChart(env, region) : await fetchTrend(env, region, type);
+  } catch (err) {
+    return youtubeErrorResponse(err, corsHeaders);
+  }
+
+  const data = { videos: result.videos.slice(0, TREND_MAX_ITEMS), fetched_at: Date.now() };
+  if (kv && data.videos.length) {
+    await kv
+      .put(cacheKey, JSON.stringify(data), { expirationTtl: TREND_CACHE_SEC })
+      .catch((err) => console.error("트렌드 저장 실패", String(err)));
+  }
+  return jsonResponse({ ...data, searches: result.searches }, 200, corsHeaders);
+}
+
+async function fetchChart(env, region) {
+  const videos = await fetchVideos(env, { chart: "mostPopular", regionCode: region, maxResults: "50" });
+  return { videos: await addChannelInfo(env, videos), searches: 0 };
+}
+
+async function fetchTrend(env, region, type) {
+  const now = Date.now();
+  const hours = type === "hot" ? 24 : 7 * 24;
+  const params = {
+    part: "snippet",
+    type: "video",
+    order: "viewCount",
+    publishedAfter: new Date(now - hours * 3600000).toISOString(),
+    regionCode: region,
+    relevanceLanguage: region === "KR" ? "ko" : "en",
+    maxResults: "50",
+  };
+
+  const found = new Map();
+  let searches = 0;
+  let pageToken = "";
+  // regionCode는 "그 나라에서 볼 수 있는 영상"이라 다른 나라 영상이 섞입니다.
+  // 걸러낸 뒤 개수가 모자랄 때만 다음 페이지를 더 검색합니다.
+  do {
+    try {
+      const page = await youtubeGet(youtubeUrl(env, "search", { ...params, ...(pageToken ? { pageToken } : {}) }));
+      searches += 1;
+      pageToken = page.nextPageToken || "";
+      const ids = [...new Set((page.items || []).map((i) => i?.id?.videoId).filter(Boolean))].filter((id) => !found.has(id));
+      if (!ids.length) break;
+      const videos = await addChannelInfo(env, await fetchVideos(env, { id: ids.join(",") }));
+      for (const v of videos) if (isKoreanVideo(v) === (region === "KR")) found.set(v.id, v);
+    } catch (err) {
+      if (!found.size) throw err;
+      console.error("트렌드 추가 조회 실패", String(err));
+      break;
+    }
+  } while (pageToken && found.size < TREND_ENOUGH && searches < TREND_MAX_PAGES);
+
+  const rank = type === "hot" ? (v) => v.views : (v) => risingScore(v, now);
+  return { videos: [...found.values()].sort((a, b) => rank(b) - rank(a)), searches };
+}
 
 function parseEnvEmails(env) {
   return String(env.ALLOWED_EMAILS || "")
