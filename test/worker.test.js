@@ -1,0 +1,226 @@
+import { test, beforeEach, afterEach, mock } from "node:test";
+import assert from "node:assert/strict";
+import worker from "../worker.js";
+
+const DAY = 24 * 60 * 60 * 1000;
+const START = Date.parse("2026-01-01T00:00:00Z");
+const ADMIN = "saychan21@gmail.com";
+const USER = "user@example.com";
+const realFetch = globalThis.fetch;
+
+let env;
+let fetchCount;
+let google; // 가짜 Google 토큰 → 응답 내용
+let failYouTubeVideos;
+
+function fakeKV() {
+  const data = new Map();
+  return {
+    data,
+    get: async (k) => data.get(k)?.value ?? null,
+    getWithMetadata: async (k) => ({
+      value: data.get(k)?.value ?? null,
+      metadata: data.get(k)?.metadata ?? null,
+    }),
+    put: async (k, value, opts = {}) => {
+      const size = Buffer.byteLength(JSON.stringify(opts.metadata ?? null));
+      assert.ok(size <= 1024, `KV 메타데이터 한도 초과: ${size}바이트`);
+      data.set(k, { value, metadata: opts.metadata });
+    },
+    delete: async (k) => void data.delete(k),
+    // 실제 KV처럼 여러 페이지로 나눠 돌려줍니다.
+    list: async ({ prefix, cursor }) => {
+      const all = [...data.keys()].filter((k) => k.startsWith(prefix)).sort();
+      const from = Number(cursor || 0);
+      const done = from + 2 >= all.length;
+      return {
+        keys: all.slice(from, from + 2).map((name) => ({ name, metadata: data.get(name).metadata })),
+        list_complete: done,
+        ...(done ? {} : { cursor: String(from + 2) }),
+      };
+    },
+  };
+}
+
+const json = (body, status = 200) => new Response(JSON.stringify(body), { status });
+
+async function fakeFetch(input) {
+  fetchCount += 1;
+  const url = new URL(String(input));
+  if (url.hostname === "oauth2.googleapis.com") {
+    const info = google[url.searchParams.get("id_token")];
+    return info ? json(info) : json({ error: "invalid_token" }, 400);
+  }
+  const ids = (url.searchParams.get("id") || "").split(",");
+  switch (url.pathname) {
+    case "/youtube/v3/search":
+      return json({ items: ["aaaaaaaaaaa", "bbbbbbbbbbb"].map((videoId) => ({ id: { videoId } })) });
+    case "/youtube/v3/videos":
+      if (failYouTubeVideos) return json({}, 500);
+      return json({
+        items: ids.map((id, i) => ({
+          id,
+          snippet: { title: `영상 ${id}`, channelId: channelId(1), publishedAt: "2025-12-30T00:00:00Z" },
+          statistics: { viewCount: String(1000 + i), likeCount: "10" },
+          contentDetails: { duration: id === "bbbbbbbbbbb" ? "PT45S" : "PT10M" },
+        })),
+      });
+    case "/youtube/v3/channels":
+      return json({ items: ids.map((id) => ({ id, statistics: { subscriberCount: "500" } })) });
+    case "/youtube/v3/playlistItems": {
+      const tail = url.searchParams.get("playlistId").slice(-3);
+      return json({
+        items: Array.from({ length: 15 }, (_, i) => ({
+          contentDetails: { videoId: `vid${tail}${String(i).padStart(5, "0")}` },
+        })),
+      });
+    }
+  }
+  throw new Error(`예상하지 못한 호출: ${url}`);
+}
+
+const channelId = (n) => `UC${String(n).padStart(22, "0")}`;
+
+async function call(path, { token, method = "GET", body } = {}) {
+  const waits = [];
+  const res = await worker.fetch(
+    new Request(`https://worker.test${path}`, {
+      method,
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    }),
+    env,
+    { waitUntil: (p) => waits.push(p) }
+  );
+  await Promise.all(waits);
+  return { status: res.status, body: await res.json() };
+}
+
+async function login(googleToken) {
+  const { status, body } = await call("/auth/check", { token: googleToken });
+  assert.equal(status, 200);
+  assert.match(body.sessionToken, /^yts1\./);
+  return body.sessionToken;
+}
+
+beforeEach(() => {
+  mock.timers.enable({ apis: ["Date"], now: START });
+  mock.method(console, "error", () => {});
+  globalThis.fetch = fakeFetch;
+  fetchCount = 0;
+  failYouTubeVideos = false;
+  const info = (email, extra) => ({ email, email_verified: "true", aud: "client-id", ...extra });
+  google = {
+    "g-admin": info(ADMIN),
+    "g-user": info(USER),
+    "g-stranger": info("stranger@example.com"),
+    "g-unverified": info(USER, { email_verified: "false" }),
+    "g-other-app": info(USER, { aud: "other-client" }),
+  };
+  env = {
+    ALLOWED_EMAILS: USER,
+    GOOGLE_CLIENT_ID: "client-id",
+    YT_API_KEY: "test-key",
+    SESSION_SECRET: "test-only-secret-".repeat(3),
+    ALLOWED_USERS_KV: fakeKV(),
+  };
+});
+
+afterEach(() => {
+  mock.timers.reset();
+  mock.restoreAll();
+  globalThis.fetch = realFetch;
+});
+
+test("허용되지 않은 로그인은 거부한다", async () => {
+  assert.equal((await call("/auth/check")).status, 401);
+  assert.equal((await call("/auth/check", { token: "unknown" })).status, 401);
+  assert.equal((await call("/auth/check", { token: "g-other-app" })).status, 401);
+  assert.equal((await call("/auth/check", { token: "g-stranger" })).status, 403);
+  assert.equal((await call("/auth/check", { token: "g-unverified" })).status, 403);
+});
+
+test("Google 토큰이 만료돼도 로그인이 유지되고 접속할 때마다 연장된다", async () => {
+  const first = await login("g-user");
+  google = {};
+  mock.timers.setTime(START + 29 * DAY);
+  const second = await login(first);
+  mock.timers.setTime(START + 58 * DAY);
+  assert.equal((await call("/auth/check", { token: first })).status, 401);
+  assert.equal((await call("/auth/check", { token: second })).status, 200);
+});
+
+test("30일 넘게 접속하지 않으면 만료된다", async () => {
+  const token = await login("g-user");
+  mock.timers.setTime(START + 30 * DAY + 1);
+  assert.equal((await call("/auth/check", { token })).status, 401);
+});
+
+test("위조한 세션 토큰을 거부한다", async () => {
+  const [prefix, , sig] = (await login("g-user")).split(".");
+  const payload = Buffer.from(JSON.stringify({ email: ADMIN, exp: START + DAY })).toString("base64url");
+  assert.equal((await call("/auth/check", { token: `${prefix}.${payload}.${sig}` })).status, 401);
+});
+
+test("계정 관리는 관리자만 가능하고, 삭제된 계정은 바로 차단된다", async () => {
+  const admin = await login("g-admin");
+  const user = await login("g-user");
+  assert.equal((await call("/auth/users", { token: user })).status, 403);
+  const opts = { token: admin, method: "DELETE" };
+  assert.equal((await call("/auth/users", { ...opts, body: { email: ADMIN } })).status, 400);
+  assert.equal((await call("/auth/users", { ...opts, body: { email: USER } })).status, 200);
+  assert.equal((await call("/api/library", { token: user })).status, 403);
+});
+
+test("즐겨찾기는 계정별로 분리되고 저장·삭제된다", async () => {
+  const admin = await login("g-admin");
+  const user = await login("g-user");
+  const ids = ["aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc"];
+  for (const id of ids) {
+    const body = { id, title: "가".repeat(300), channel: "나".repeat(100), channelId: channelId(1), views: 5 };
+    assert.equal((await call("/api/favorites", { token: user, method: "POST", body })).status, 200);
+  }
+  const saved = async (token) => (await call("/api/library", { token })).body.favorites.map((f) => f.id);
+  assert.deepEqual(await saved(user), ids);
+  assert.deepEqual(await saved(admin), []);
+  await call("/api/favorites", { token: user, method: "DELETE", body: { id: ids[0] } });
+  assert.deepEqual(await saved(user), ids.slice(1));
+  const bad = { token: user, method: "POST", body: { id: "<script>" } };
+  assert.equal((await call("/api/favorites", bad)).status, 400);
+});
+
+test("검색하면 결과와 함께 검색어가 기록되고 지울 수 있다", async () => {
+  const token = await login("g-user");
+  const path = `/api/search?q=${encodeURIComponent("중학교 수학")}`;
+  const { status, body } = await call(path, { token });
+  assert.equal(status, 200);
+  assert.equal(body.quota_used, 102);
+  assert.deepEqual(body.videos.map((v) => [v.id, v.is_shorts, v.subscribers]), [
+    ["aaaaaaaaaaa", false, 500],
+    ["bbbbbbbbbbb", true, 500],
+  ]);
+  await call(path, { token });
+  const history = async () => (await call("/api/library", { token })).body.history;
+  assert.deepEqual((await history()).map(({ q, n }) => ({ q, n })), [{ q: "중학교 수학", n: 2 }]);
+  await call("/api/history", { token, method: "DELETE", body: { q: "중학교 수학" } });
+  assert.deepEqual(await history(), []);
+});
+
+test("채널 분석은 외부 호출 50회 한도를 넘지 않는다", async () => {
+  const token = await login("g-user");
+  const ids = Array.from({ length: 30 }, (_, i) => channelId(i)).join(",");
+  fetchCount = 0;
+  const { body } = await call(`/api/channel-baseline?ids=${ids}`, { token });
+  assert.equal(Object.keys(body.channels).length, 25);
+  assert.ok(Object.values(body.channels).every((list) => list.length === 15));
+  assert.equal(body.quota_used, fetchCount);
+  assert.ok(fetchCount < 50, `외부 호출 ${fetchCount}회`);
+});
+
+test("영상 조회에 실패한 채널은 기준값에서 뺀다", async () => {
+  const token = await login("g-user");
+  failYouTubeVideos = true;
+  const { status, body } = await call(`/api/channel-baseline?ids=${channelId(1)}`, { token });
+  assert.equal(status, 200);
+  assert.deepEqual(body.channels, {});
+});

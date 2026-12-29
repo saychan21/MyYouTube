@@ -1,0 +1,589 @@
+const ADMIN_EMAIL = "saychan21@gmail.com";
+
+// 로그인 유지 기간(일). 접속할 때마다 이 기간만큼 다시 연장됩니다.
+const SESSION_DAYS = 30;
+const SESSION_PREFIX = "yts1";
+
+export default {
+  async fetch(request, env, ctx) {
+    const allowedOrigins = [
+      "https://saychan21.github.io",
+      "http://localhost:5500",
+      "http://127.0.0.1:5500",
+    ];
+    const origin = request.headers.get("Origin") || "";
+    const corsOrigin = allowedOrigins.includes(origin) ? origin : "https://saychan21.github.io";
+
+    const corsHeaders = {
+      "Access-Control-Allow-Origin": corsOrigin,
+      "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+      "Access-Control-Allow-Headers": "Authorization, Content-Type",
+    };
+
+    if (request.method === "OPTIONS") {
+      return new Response(null, { status: 204, headers: corsHeaders });
+    }
+
+    const url = new URL(request.url);
+
+    // 1. 자체 세션 토큰 또는 Google ID 토큰 검증
+    const authHeader = request.headers.get("Authorization") || "";
+    const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+    if (!token) {
+      return jsonResponse({ error: "로그인이 필요합니다." }, 401, corsHeaders);
+    }
+
+    const userInfo = token.startsWith(`${SESSION_PREFIX}.`)
+      ? await verifySessionToken(token, env.SESSION_SECRET)
+      : await verifyGoogleToken(token, env.GOOGLE_CLIENT_ID);
+    if (!userInfo || !userInfo.email) {
+      return jsonResponse({ error: "유효하지 않은 토큰입니다." }, 401, corsHeaders);
+    }
+
+    const userEmail = String(userInfo.email).trim().toLowerCase();
+    const allowedEmails = await getAllowedEmails(env);
+
+    // tokeninfo는 email_verified를 문자열("true"/"false")로 반환합니다.
+    if (String(userInfo.email_verified) !== "true" || !allowedEmails.includes(userEmail)) {
+      return jsonResponse({ error: "접근 권한이 없는 계정입니다." }, 403, corsHeaders);
+    }
+
+    // 로그인 권한 확인
+    if (url.pathname === "/auth/check") {
+      // 로그인/재접속 시 새 세션 토큰 발급 (기간 자동 연장)
+      const sessionToken = await createSessionToken(userEmail, env.SESSION_SECRET);
+      if (!sessionToken) {
+        console.error("SESSION_SECRET이 없거나 32자 미만이라 로그인 유지가 동작하지 않습니다.");
+      }
+      return jsonResponse(
+        {
+          ok: true,
+          email: userInfo.email,
+          isAdmin: userEmail === ADMIN_EMAIL,
+          sessionToken,
+        },
+        200,
+        corsHeaders
+      );
+    }
+
+    // 허용 계정 관리 API (관리자 전용)
+    if (url.pathname === "/auth/users") {
+      if (userEmail !== ADMIN_EMAIL) {
+        return jsonResponse({ error: "관리자 권한이 필요합니다." }, 403, corsHeaders);
+      }
+
+      if (!env.ALLOWED_USERS_KV) {
+        return jsonResponse(
+          { error: "Cloudflare KV(ALLOWED_USERS_KV)가 바인딩되지 않았습니다." },
+          500,
+          corsHeaders
+        );
+      }
+
+      if (request.method === "GET") {
+        const users = await getAllowedEmails(env);
+        return jsonResponse({ users, adminEmail: ADMIN_EMAIL }, 200, corsHeaders);
+      }
+
+      if (request.method === "POST") {
+        const body = await request.json().catch(() => ({}));
+        const email = String(body.email || "").trim().toLowerCase();
+        if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+          return jsonResponse({ error: "올바른 이메일 주소를 입력하세요." }, 400, corsHeaders);
+        }
+        const current = await getAllowedEmails(env);
+        const users = await saveAllowedEmails(env, [...current, email]);
+        return jsonResponse({ users, adminEmail: ADMIN_EMAIL }, 200, corsHeaders);
+      }
+
+      if (request.method === "DELETE") {
+        const body = await request.json().catch(() => ({}));
+        const targetEmail = String(body.email || url.searchParams.get("email") || "")
+          .trim()
+          .toLowerCase();
+
+        if (!targetEmail) {
+          return jsonResponse({ error: "삭제할 이메일을 지정하세요." }, 400, corsHeaders);
+        }
+        if (targetEmail === ADMIN_EMAIL) {
+          return jsonResponse({ error: "관리자 계정은 삭제할 수 없습니다." }, 400, corsHeaders);
+        }
+
+        const current = await getAllowedEmails(env);
+        const users = await saveAllowedEmails(
+          env,
+          current.filter((u) => u !== targetEmail)
+        );
+        return jsonResponse({ users, adminEmail: ADMIN_EMAIL }, 200, corsHeaders);
+      }
+
+      return jsonResponse({ error: "Method Not Allowed" }, 405, corsHeaders);
+    }
+
+    // 즐겨찾기 / 검색어 기록 (계정별 저장)
+    if (["/api/library", "/api/favorites", "/api/history"].includes(url.pathname)) {
+      return handleLibrary(request, env, url, userEmail, corsHeaders);
+    }
+
+    // 채널별 최근 영상 조회수 (채널 평균 대비 계산용)
+    if (url.pathname === "/api/channel-baseline") {
+      return handleChannelBaseline(env, url, corsHeaders);
+    }
+
+    // 2. 검색 API (/api/search) - 검색 버튼 클릭 또는 Enter 시 실행
+    if (url.pathname === "/api/search") {
+      const q = (url.searchParams.get("q") || "").trim();
+      const days = Math.max(1, Math.min(365, parseInt(url.searchParams.get("days") || "30", 10) || 30));
+      const sortBy = url.searchParams.get("sortBy") || "likes";
+      const perTypeRaw =
+        url.searchParams.get("perType") ||
+        url.searchParams.get("limit") ||
+        url.searchParams.get("maxResults") ||
+        "10";
+      const perType = Math.max(10, Math.min(50, parseInt(perTypeRaw, 10) || 10));
+
+      if (!q) {
+        return jsonResponse({ error: "검색어를 입력하세요." }, 400, corsHeaders);
+      }
+
+      if (!env.YT_API_KEY) {
+        return jsonResponse({ error: "서버에 YT_API_KEY가 설정되지 않았습니다." }, 500, corsHeaders);
+      }
+
+      const publishedAfter = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
+      const ytOrder = sortBy === "date" ? "date" : "viewCount";
+      const fetchCount = Math.min(50, Math.max(20, perType * 2));
+
+      // (a) search.list (100 units)
+      const searchUrl = new URL("https://www.googleapis.com/youtube/v3/search");
+      searchUrl.searchParams.set("key", env.YT_API_KEY);
+      searchUrl.searchParams.set("q", q);
+      searchUrl.searchParams.set("part", "snippet");
+      searchUrl.searchParams.set("type", "video");
+      searchUrl.searchParams.set("order", ytOrder);
+      searchUrl.searchParams.set("publishedAfter", publishedAfter);
+      searchUrl.searchParams.set("regionCode", "KR");
+      searchUrl.searchParams.set("relevanceLanguage", "ko");
+      searchUrl.searchParams.set("maxResults", String(fetchCount));
+
+      const searchRes = await fetch(searchUrl.toString());
+      const searchData = await searchRes.json();
+      if (!searchRes.ok) {
+        return jsonResponse({ error: "YouTube 검색 실패", details: searchData }, searchRes.status, corsHeaders);
+      }
+
+      const videoIds = (searchData.items || [])
+        .map((item) => item?.id?.videoId)
+        .filter(Boolean);
+
+      if (videoIds.length === 0) {
+        return jsonResponse({ videos: [], quota_used: 100 }, 200, corsHeaders);
+      }
+
+      // (b) videos.list (1 unit) - 조회수, 좋아요수, 영상길이, 채널ID
+      const videosUrl = new URL("https://www.googleapis.com/youtube/v3/videos");
+      videosUrl.searchParams.set("key", env.YT_API_KEY);
+      videosUrl.searchParams.set("part", "snippet,statistics,contentDetails");
+      videosUrl.searchParams.set("id", videoIds.join(","));
+
+      const videosRes = await fetch(videosUrl.toString());
+      const videosData = await videosRes.json();
+      if (!videosRes.ok) {
+        return jsonResponse({ error: "영상 상세 조회 실패", details: videosData }, videosRes.status, corsHeaders);
+      }
+
+      const rawVideos = (videosData.items || []).map((item) => {
+        const snippet = item.snippet || {};
+        const stats = item.statistics || {};
+        const durationIso = item.contentDetails?.duration || "";
+        const durationSec = parseIsoDurationToSec(durationIso);
+        const isShorts = durationSec !== null && durationSec <= 60;
+
+        return {
+          id: item.id,
+          title: snippet.title || "",
+          channelId: snippet.channelId || "",
+          channel: snippet.channelTitle || "",
+          published_at: (snippet.publishedAt || "").slice(0, 10),
+          published_ts: snippet.publishedAt || "",
+          views: Number(stats.viewCount || 0),
+          likes: Number(stats.likeCount || 0),
+          subscribers: 0,
+          duration: durationIso,
+          duration_sec: durationSec,
+          is_shorts: isShorts,
+          url: isShorts
+            ? `https://www.youtube.com/shorts/${item.id}`
+            : `https://www.youtube.com/watch?v=${item.id}`,
+          thumbnail: snippet.thumbnails?.medium?.url || snippet.thumbnails?.default?.url || "",
+        };
+      });
+
+      // (c) channels.list (1 unit) - 구독자수 조회
+      const uniqueChannelIds = [...new Set(rawVideos.map((v) => v.channelId).filter(Boolean))];
+      const subMap = new Map();
+
+      if (uniqueChannelIds.length > 0) {
+        const channelsUrl = new URL("https://www.googleapis.com/youtube/v3/channels");
+        channelsUrl.searchParams.set("key", env.YT_API_KEY);
+        channelsUrl.searchParams.set("part", "statistics");
+        channelsUrl.searchParams.set("id", uniqueChannelIds.join(","));
+
+        const channelsRes = await fetch(channelsUrl.toString());
+        const channelsData = await channelsRes.json();
+        if (channelsRes.ok) {
+          for (const ch of channelsData.items || []) {
+            subMap.set(ch.id, Number(ch.statistics?.subscriberCount || 0));
+          }
+        }
+      }
+
+      const enriched = rawVideos.map((v) => ({
+        ...v,
+        subscribers: subMap.get(v.channelId) ?? 0,
+      }));
+
+      // 조건별 정렬
+      const sortFn = (a, b) => {
+        if (sortBy === "views") return b.views - a.views;
+        if (sortBy === "likes") return b.likes - a.likes;
+        if (sortBy === "subscribers") return b.subscribers - a.subscribers;
+        if (sortBy === "trending") return subscriberRatio(b) - subscriberRatio(a);
+        if (sortBy === "date") return b.published_at.localeCompare(a.published_at);
+        return b.likes - a.likes;
+      };
+
+      const shortsSorted = enriched.filter((v) => v.is_shorts).sort(sortFn).slice(0, perType);
+      const videosSorted = enriched.filter((v) => !v.is_shorts).sort(sortFn).slice(0, perType);
+
+      // 검색어 기록 저장 (실패해도 검색 결과에는 영향 없음)
+      if (env.ALLOWED_USERS_KV) {
+        ctx.waitUntil(
+          recordSearch(env, userEmail, q).catch((err) => console.error("검색어 기록 실패", err))
+        );
+      }
+
+      return jsonResponse(
+        {
+          videos: [...videosSorted, ...shortsSorted],
+          regularVideos: videosSorted,
+          shortsVideos: shortsSorted,
+          quota_used: 102,
+        },
+        200,
+        corsHeaders
+      );
+    }
+
+    return jsonResponse({ error: "Not found" }, 404, corsHeaders);
+  },
+};
+
+function parseEnvEmails(env) {
+  return String(env.ALLOWED_EMAILS || "")
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+async function getAllowedEmails(env) {
+  const envList = parseEnvEmails(env);
+  const seedList = Array.from(new Set([ADMIN_EMAIL, ...envList]));
+
+  if (!env.ALLOWED_USERS_KV) {
+    return seedList;
+  }
+
+  const raw = await env.ALLOWED_USERS_KV.get("allowed_emails");
+  if (!raw) {
+    await env.ALLOWED_USERS_KV.put("allowed_emails", JSON.stringify(seedList));
+    return seedList;
+  }
+
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return seedList;
+    return Array.from(
+      new Set([
+        ADMIN_EMAIL,
+        ...parsed.map((e) => String(e).trim().toLowerCase()).filter(Boolean),
+      ])
+    );
+  } catch {
+    return seedList;
+  }
+}
+
+async function saveAllowedEmails(env, list) {
+  const normalized = Array.from(
+    new Set([
+      ADMIN_EMAIL,
+      ...list.map((e) => String(e).trim().toLowerCase()).filter(Boolean),
+    ])
+  );
+  await env.ALLOWED_USERS_KV.put("allowed_emails", JSON.stringify(normalized));
+  return normalized;
+}
+
+function parseIsoDurationToSec(iso) {
+  if (!iso) return null;
+  const match = String(iso).match(/PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?/);
+  if (!match) return null;
+  const hours = Number(match[1] || 0);
+  const minutes = Number(match[2] || 0);
+  const seconds = Number(match[3] || 0);
+  return hours * 3600 + minutes * 60 + seconds;
+}
+
+async function verifyGoogleToken(idToken, expectedClientId) {
+  try {
+    const res = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`);
+    if (!res.ok) return null;
+    const payload = await res.json();
+    if (expectedClientId && payload.aud !== expectedClientId) {
+      return null;
+    }
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+/* 즐겨찾기 / 검색어 기록
+   항목마다 KV 키를 따로 써서, 연속으로 눌러도 서로 덮어쓰지 않습니다. */
+const HISTORY_TTL_SEC = 180 * 24 * 60 * 60;
+
+function subscriberRatio(v) {
+  return v.subscribers > 0 ? v.views / v.subscribers : 0;
+}
+
+function userPrefix(kind, email) {
+  return `${kind}:${encodeURIComponent(email)}:`;
+}
+
+async function historyKey(email, q) {
+  const bytes = new TextEncoder().encode(q.toLowerCase());
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  return userPrefix("hist", email) + toBase64Url(hash);
+}
+
+async function recordSearch(env, email, rawQuery) {
+  const q = rawQuery.replace(/\s+/g, " ").slice(0, 100);
+  const key = await historyKey(email, q);
+  const { metadata } = await env.ALLOWED_USERS_KV.getWithMetadata(key);
+  await env.ALLOWED_USERS_KV.put(key, "1", {
+    metadata: { q, n: (metadata?.n || 0) + 1, t: Date.now() },
+    expirationTtl: HISTORY_TTL_SEC,
+  });
+}
+
+async function listMetadata(env, prefix) {
+  const out = [];
+  let cursor;
+  do {
+    const page = await env.ALLOWED_USERS_KV.list({ prefix, cursor });
+    for (const k of page.keys) if (k.metadata) out.push(k.metadata);
+    cursor = page.list_complete ? undefined : page.cursor;
+  } while (cursor);
+  return out;
+}
+
+// KV 메타데이터 한도(1024바이트)에 맞춰 필요한 값만 저장
+function toFavorite(v) {
+  const num = (x) => Math.max(0, Math.round(Number(x) || 0));
+  const fav = {
+    id: String(v.id),
+    title: String(v.title || "").slice(0, 100),
+    channel: String(v.channel || "").slice(0, 60),
+    channelId: /^UC[\w-]{22}$/.test(v.channelId) ? v.channelId : "",
+    published_ts: String(v.published_ts || "").slice(0, 30),
+    views: num(v.views),
+    likes: num(v.likes),
+    subscribers: num(v.subscribers),
+    duration_sec: num(v.duration_sec),
+    is_shorts: Boolean(v.is_shorts),
+    saved_at: Date.now(),
+  };
+  const size = () => new TextEncoder().encode(JSON.stringify(fav)).length;
+  while (size() > 1000 && fav.title) fav.title = fav.title.slice(0, -5);
+  return fav;
+}
+
+async function handleLibrary(request, env, url, email, corsHeaders) {
+  const kv = env.ALLOWED_USERS_KV;
+  if (!kv) {
+    return jsonResponse({ error: "Cloudflare KV(ALLOWED_USERS_KV)가 바인딩되지 않았습니다." }, 500, corsHeaders);
+  }
+
+  try {
+    if (url.pathname === "/api/library" && request.method === "GET") {
+      const [favorites, history] = await Promise.all([
+        listMetadata(env, userPrefix("fav", email)),
+        listMetadata(env, userPrefix("hist", email)),
+      ]);
+      return jsonResponse({ favorites, history }, 200, corsHeaders);
+    }
+
+    if (url.pathname === "/api/favorites" && ["POST", "DELETE"].includes(request.method)) {
+      const body = await request.json().catch(() => ({}));
+      const id = String(body.id || "");
+      if (!/^[\w-]{11}$/.test(id)) {
+        return jsonResponse({ error: "올바르지 않은 영상입니다." }, 400, corsHeaders);
+      }
+      const key = userPrefix("fav", email) + id;
+      if (request.method === "DELETE") {
+        await kv.delete(key);
+        return jsonResponse({ ok: true }, 200, corsHeaders);
+      }
+      const favorite = toFavorite(body);
+      await kv.put(key, "1", { metadata: favorite });
+      return jsonResponse({ ok: true, favorite }, 200, corsHeaders);
+    }
+
+    if (url.pathname === "/api/history" && request.method === "DELETE") {
+      const body = await request.json().catch(() => ({}));
+      const q = String(body.q || "").trim();
+      if (!q) return jsonResponse({ error: "검색어를 지정하세요." }, 400, corsHeaders);
+      await kv.delete(await historyKey(email, q));
+      return jsonResponse({ ok: true }, 200, corsHeaders);
+    }
+  } catch (err) {
+    console.error("저장소 오류", err);
+    return jsonResponse({ error: "저장소에 일시적인 문제가 있습니다. 잠시 후 다시 시도해 주세요." }, 503, corsHeaders);
+  }
+
+  return jsonResponse({ error: "Method Not Allowed" }, 405, corsHeaders);
+}
+
+/* 채널별 최근 영상 15개의 조회수.
+   Workers 무료 요금제의 외부 호출 한도(요청당 50회) 때문에 한 번에 25개 채널까지만 처리합니다. */
+async function handleChannelBaseline(env, url, corsHeaders) {
+  if (!env.YT_API_KEY) {
+    return jsonResponse({ error: "서버에 YT_API_KEY가 설정되지 않았습니다." }, 500, corsHeaders);
+  }
+  const ids = [...new Set((url.searchParams.get("ids") || "").split(","))]
+    .filter((id) => /^UC[\w-]{22}$/.test(id))
+    .slice(0, 25);
+
+  let quota = 0;
+  const callYouTube = async (path, params) => {
+    quota += 1;
+    const u = new URL(`https://www.googleapis.com/youtube/v3/${path}`);
+    for (const [k, v] of Object.entries({ ...params, key: env.YT_API_KEY })) u.searchParams.set(k, v);
+    const res = await fetch(u.toString());
+    if (res.status === 404) return { items: [] };
+    if (!res.ok) throw new Error(`YouTube ${path} ${res.status}`);
+    return res.json();
+  };
+
+  const channels = {};
+  const owner = new Map();
+  await Promise.all(
+    ids.map(async (id) => {
+      try {
+        // 업로드 재생목록 ID는 채널 ID의 UC를 UU로 바꾼 값입니다.
+        const data = await callYouTube("playlistItems", {
+          part: "contentDetails",
+          playlistId: `UU${id.slice(2)}`,
+          maxResults: "15",
+        });
+        channels[id] = [];
+        for (const item of data.items || []) {
+          if (item.contentDetails?.videoId) owner.set(item.contentDetails.videoId, id);
+        }
+      } catch (err) {
+        console.error("채널 조회 실패", id, String(err));
+      }
+    })
+  );
+
+  const videoIds = [...owner.keys()];
+  const batches = [];
+  for (let i = 0; i < videoIds.length; i += 50) batches.push(videoIds.slice(i, i + 50));
+  await Promise.all(
+    batches.map(async (batch) => {
+      try {
+        const data = await callYouTube("videos", { part: "statistics,contentDetails", id: batch.join(",") });
+        for (const item of data.items || []) {
+          const sec = parseIsoDurationToSec(item.contentDetails?.duration);
+          channels[owner.get(item.id)]?.push({
+            id: item.id,
+            views: Number(item.statistics?.viewCount || 0),
+            shorts: sec !== null && sec <= 60,
+          });
+        }
+      } catch (err) {
+        console.error("영상 조회 실패", String(err));
+        // 일부만 받은 채널은 잘못된 기준값이 되므로 결과에서 뺍니다.
+        for (const id of batch) delete channels[owner.get(id)];
+      }
+    })
+  );
+
+  return jsonResponse({ channels, quota_used: quota }, 200, corsHeaders);
+}
+
+/* 자체 세션 토큰: yts1.<payload>.<HMAC-SHA256 서명> */
+async function getSessionKey(secret) {
+  if (!secret || String(secret).length < 32) return null;
+  return crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(String(secret)),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign", "verify"]
+  );
+}
+
+function toBase64Url(bytes) {
+  return btoa(String.fromCharCode(...bytes))
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+}
+
+function fromBase64Url(str) {
+  const bin = atob(str.replace(/-/g, "+").replace(/_/g, "/"));
+  return Uint8Array.from(bin, (ch) => ch.charCodeAt(0));
+}
+
+async function createSessionToken(email, secret) {
+  const key = await getSessionKey(secret);
+  if (!key) return null;
+  const exp = Date.now() + SESSION_DAYS * 24 * 60 * 60 * 1000;
+  const payload = toBase64Url(new TextEncoder().encode(JSON.stringify({ email, exp })));
+  const data = `${SESSION_PREFIX}.${payload}`;
+  const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(data));
+  return `${data}.${toBase64Url(new Uint8Array(sig))}`;
+}
+
+async function verifySessionToken(token, secret) {
+  try {
+    const key = await getSessionKey(secret);
+    const parts = token.split(".");
+    if (!key || parts.length !== 3) return null;
+    const valid = await crypto.subtle.verify(
+      "HMAC",
+      key,
+      fromBase64Url(parts[2]),
+      new TextEncoder().encode(`${parts[0]}.${parts[1]}`)
+    );
+    if (!valid) return null;
+    const { email, exp } = JSON.parse(new TextDecoder().decode(fromBase64Url(parts[1])));
+    if (!email || !(exp > Date.now())) return null;
+    return { email, email_verified: true };
+  } catch {
+    return null;
+  }
+}
+
+function jsonResponse(data, status, extraHeaders = {}) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      ...extraHeaders,
+    },
+  });
+}
