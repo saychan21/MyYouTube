@@ -693,12 +693,12 @@
           <option value="40">각 40개씩 (총 최대 80개)</option>
           <option value="50">각 50개씩 (총 최대 100개)</option>
         </select>
-        <select id="sortBy">
-          <option value="trending" selected>떠오르는순 (구독자 대비 조회수)</option>
-          <option value="likes">좋아요 많은순</option>
-          <option value="views">조회수 많은순</option>
-          <option value="subscribers">구독자 많은순</option>
+        <select id="sortBy" aria-label="정렬">
+          <option value="recommended" selected>추천순</option>
           <option value="date">최신순</option>
+          <option value="views">조회순</option>
+          <option value="likes">좋아요순</option>
+          <option value="subscribers">구독자순</option>
         </select>
         <button class="primary" id="search-btn" type="button">검색</button>
       </div>
@@ -725,7 +725,7 @@
       <div class="analysis" id="analysis-section">
         <div class="analysis-list">
           <div class="analysis-head">
-            <h2 id="analysis-title">후보 영상</h2>
+            <h2 id="analysis-title">검색 결과</h2>
             <span class="card-meta" id="analysis-meta"></span>
           </div>
           <div class="table-scroll">
@@ -1402,7 +1402,7 @@
       return { v, base, channelX, subX, vph, likeRate, score, verdict, hours, published: published || 0 };
     }
 
-    const VERDICT_LABEL = { strong: "강력 후보", good: "좋은 후보", watch: "관찰 중", low: "낮음" };
+    const VERDICT_LABEL = { strong: "강력추천", good: "추천", watch: "보통", low: "비추천" };
 
     function fmtCount(n) {
       const short = (x) => (x >= 100 ? Math.round(x).toLocaleString() : String(Number(x.toFixed(1))));
@@ -1473,7 +1473,7 @@
     function emptyMessage() {
       if (currentView === "favorites") return "즐겨찾기한 영상이 없습니다. 영상의 ☆를 누르면 여기에 모입니다.";
       if (!hasSearched) return "키워드를 검색하면 결과가 여기에 표시됩니다.";
-      if (currentView === "trending") return `조회수가 구독자의 ${TRENDING_MIN_RATIO}배 이상인 영상이 없습니다. 정렬을 '떠오르는순'으로 바꿔 다시 검색해 보세요.`;
+      if (currentView === "trending") return `조회수가 구독자의 ${TRENDING_MIN_RATIO}배 이상인 영상이 없습니다. 기간이나 검색어를 바꿔 다시 검색해 보세요.`;
       return "조건에 맞는 영상이 없습니다.";
     }
 
@@ -1486,16 +1486,18 @@
         b.setAttribute("aria-pressed", String(b.dataset.mode === viewMode));
       });
 
+      const rows = sortRows(items.map(analyze));
       const cards = viewMode === "cards";
       document.getElementById("analysis-section").classList.toggle("hidden", cards);
       document.getElementById("videos-section").classList.toggle("hidden", !cards || currentView === "shorts");
       document.getElementById("shorts-section").classList.toggle("hidden", !cards || currentView === "videos");
 
       if (cards) {
-        renderSection("videos-grid", "videos-count", items.filter((v) => !isShortsItem(v)), false);
-        renderSection("shorts-grid", "shorts-count", items.filter(isShortsItem), true);
+        const sorted = rows.map((a) => a.v);
+        renderSection("videos-grid", "videos-count", sorted.filter((v) => !isShortsItem(v)), false);
+        renderSection("shorts-grid", "shorts-count", sorted.filter(isShortsItem), true);
       } else {
-        renderTable(items.map(analyze));
+        renderTable(rows);
       }
     }
 
@@ -1505,17 +1507,34 @@
         aria-label="${on ? "즐겨찾기 해제" : "즐겨찾기 추가"}" ${pendingFavorites.has(id) ? "disabled" : ""}>${on ? "★" : "☆"}</button>`;
     }
 
+    // 검색창의 정렬 → 결과 정렬 기준
+    const SORT_KEY = { recommended: "score", date: "date", views: "views", likes: "likes", subscribers: "subscribers" };
+
+    function sortRows(rows) {
+      const value = (a) => {
+        // "rank"는 서버가 준 순서. 순위가 없는 즐겨찾기는 점수순으로 봅니다.
+        if (tableSort === "rank") return a.v.rank === undefined ? a.score : 1000 - a.v.rank;
+        if (tableSort === "date") return a.published;
+        if (["views", "likes", "subscribers"].includes(tableSort)) return a.v[tableSort] ?? -1;
+        return a[tableSort] ?? -1;
+      };
+      return rows.sort((a, b) => value(b) - value(a));
+    }
+
+    // 정렬을 바꾸면 이미 나온 결과를 바로 다시 정렬 (새로 검색하지 않음)
+    document.getElementById("sortBy").addEventListener("change", (e) => {
+      tableSort = SORT_KEY[e.target.value];
+      if (!searching) renderResults();
+    });
+
     function renderTable(rows) {
       const key = tableSort;
-      // "rank"는 서버가 준 순서. 순위가 없는 즐겨찾기는 점수순으로 봅니다.
-      const value = (a) => (key === "rank" ? (a.v.rank === undefined ? a.score : 1000 - a.v.rank) : key === "views" ? a.v.views : key === "date" ? a.published : a[key]) ?? -1;
-      rows.sort((a, b) => value(b) - value(a));
 
       document.getElementById("analysis-title").textContent = currentView === "favorites" ? "즐겨찾기"
-        : activeTrend ? `${TREND_LABEL[activeTrend.type]} · ${activeTrend.region === "KR" ? "국내" : "해외"}` : "후보 영상";
+        : activeTrend ? `${TREND_LABEL[activeTrend.type]} · ${activeTrend.region === "KR" ? "국내" : "해외"}` : "검색 결과";
       const count = (name) => rows.filter((a) => a.verdict === name).length;
       document.getElementById("analysis-meta").textContent = rows.length
-        ? `전체 ${rows.length}개 · 강력 후보 ${count("strong")}개 · 좋은 후보 ${count("good")}개${activeTrend && currentView !== "favorites" ? ` · ${new Date(activeTrend.at).toLocaleTimeString("ko-KR", { hour: "numeric", minute: "2-digit" })} 기준` : ""}${baselineLoading ? " · 채널 평균 계산 중..." : ""}`
+        ? `전체 ${rows.length}개 · 강력추천 ${count("strong")}개 · 추천 ${count("good")}개${activeTrend && currentView !== "favorites" ? ` · ${new Date(activeTrend.at).toLocaleTimeString("ko-KR", { hour: "numeric", minute: "2-digit" })} 기준` : ""}${baselineLoading ? " · 채널 평균 계산 중..." : ""}`
         : "";
 
       document.getElementById("analysis-cols").innerHTML = TABLE_COLUMNS.map((c) => c.sort
@@ -1804,7 +1823,7 @@
 
       recordSearches(data.searches ?? 1);
       activeTrend = null;
-      if (tableSort === "rank") tableSort = "score";
+      tableSort = SORT_KEY[sortBy];
       addHistoryLocally(q);
       showNewResults(videos, shorts);
     }

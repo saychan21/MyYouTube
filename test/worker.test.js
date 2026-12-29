@@ -243,6 +243,17 @@ test("검색하면 결과와 함께 검색어가 기록되고 지울 수 있다"
   assert.deepEqual(await history(), []);
 });
 
+test("추천순은 구독자 대비와 속도가 높은 영상을 위에 둔다", async () => {
+  const token = await login("g-user");
+  searchPages = [[
+    { id: "low00000001", hoursAgo: 600, views: 3000 },
+    { id: "tiny0000001", hoursAgo: 1, views: 900 },
+    { id: "best0000001", hoursAgo: 20, views: 50000 },
+  ]];
+  const { body } = await call("/api/search?q=a&sortBy=recommended", { token });
+  assert.deepEqual(body.videos.map((v) => v.id), ["best0000001", "low00000001", "tiny0000001"]);
+});
+
 test("3분 이하 세로 영상은 쇼츠, 가로 영상은 일반으로 나눈다", async () => {
   const token = await login("g-user");
   player = {
