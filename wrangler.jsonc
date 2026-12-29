@@ -1,0 +1,13 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "my-yt-search-api",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-16",
+  "workers_dev": true,
+  // 대시보드에 등록한 일반 변수(ALLOWED_EMAILS, GOOGLE_CLIENT_ID)를 배포 때 지우지 않음
+  "keep_vars": true,
+  "observability": { "enabled": true },
+  "kv_namespaces": [
+    { "binding": "ALLOWED_USERS_KV", "id": "864880d81eb343bcbf63b0668f7c4e0b" }
+  ]
+}
