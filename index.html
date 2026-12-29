@@ -287,24 +287,6 @@
       background: var(--accent-hover);
     }
 
-    button.secondary {
-      height: 38px;
-      padding: 0 14px;
-      border-radius: 999px;
-      font-size: 13px;
-      font-weight: 600;
-      cursor: pointer;
-      background: var(--surface-2);
-      color: var(--text);
-      border: 1px solid var(--border);
-      transition: background 0.18s ease, border-color 0.18s ease;
-    }
-
-    button.secondary:hover {
-      background: #28313e;
-      border-color: #484f58;
-    }
-
     button.ghost {
       background: transparent;
       color: var(--muted);
@@ -329,25 +311,11 @@
       }
     }
 
-    /* Toolbar: Filter Tabs + Download Actions */
-    .toolbar {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 12px;
-      margin-bottom: 22px;
-      flex-wrap: wrap;
-    }
-
+    /* Filter Tabs */
     .tabs {
       display: flex;
       gap: 8px;
-      flex-wrap: wrap;
-    }
-
-    .download-actions {
-      display: flex;
-      gap: 8px;
+      margin-bottom: 22px;
       flex-wrap: wrap;
     }
 
@@ -578,17 +546,11 @@
         <button class="primary" id="search-btn" type="button">검색</button>
       </div>
 
-      <!-- View Tabs & Download Toolbar -->
-      <div class="toolbar">
-        <div class="tabs">
-          <button class="tab-btn active" data-view="all" type="button">전체 보기 (영상 + 쇼츠)</button>
-          <button class="tab-btn" data-view="videos" type="button">일반 동영상만</button>
-          <button class="tab-btn" data-view="shorts" type="button">쇼츠만</button>
-        </div>
-        <div class="download-actions">
-          <button class="secondary" id="download-csv-btn" type="button">CSV 다운로드</button>
-          <button class="secondary" id="download-json-btn" type="button">JSON 다운로드</button>
-        </div>
+      <!-- View Tabs -->
+      <div class="tabs">
+        <button class="tab-btn active" data-view="all" type="button">전체 보기 (영상 + 쇼츠)</button>
+        <button class="tab-btn" data-view="videos" type="button">일반 동영상만</button>
+        <button class="tab-btn" data-view="shorts" type="button">쇼츠만</button>
       </div>
 
       <!-- Regular Videos Section -->
@@ -669,7 +631,6 @@
     let currentView = "all";
     let lastVideosList = [];
     let lastShortsList = [];
-    let lastSearchKeyword = "";
 
     function setStatus(htmlOrText, isHtml = false) {
       const el = document.getElementById("status-msg");
@@ -1030,93 +991,6 @@
       }
     }
 
-    /* Download Helpers */
-    function getExportItems() {
-      const videos = (lastVideosList || []).map((v) => ({ ...v, type: "VIDEO" }));
-      const shorts = (lastShortsList || []).map((s) => ({ ...s, type: "SHORTS" }));
-
-      if (currentView === "videos") return videos;
-      if (currentView === "shorts") return shorts;
-      return [...videos, ...shorts];
-    }
-
-    function escapeCsv(val) {
-      const str = String(val ?? "");
-      return `"${str.replace(/"/g, '""')}"`;
-    }
-
-    function triggerDownload(blob, filename) {
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-    }
-
-    function makeFilePrefix() {
-      const rawKw = lastSearchKeyword || document.getElementById("keyword").value.trim() || "youtube";
-      const safeKw = rawKw.replace(/[\\/:*?"<>|\s]+/g, "_");
-      const date = new Date().toISOString().slice(0, 10);
-      return `${safeKw}_${currentView}_${date}`;
-    }
-
-    document.getElementById("download-csv-btn").addEventListener("click", () => {
-      const items = getExportItems();
-      if (!items.length) {
-        alert("다운로드할 검색 결과가 없습니다.");
-        return;
-      }
-
-      const headers = ["구분", "제목", "채널명", "구독자수", "조회수", "좋아요", "업로드일", "길이", "URL"];
-      const rows = items.map((item) => {
-        const sec = typeof item.duration_sec === "number" ? item.duration_sec : parseDurationSec(item.duration);
-        const durLabel = item.duration_label || formatDuration(sec);
-        return [
-          escapeCsv(item.type),
-          escapeCsv(item.title),
-          escapeCsv(item.channel),
-          escapeCsv(Number(item.subscribers || 0)),
-          escapeCsv(Number(item.views || 0)),
-          escapeCsv(Number(item.likes || 0)),
-          escapeCsv(item.published_at || ""),
-          escapeCsv(durLabel),
-          escapeCsv(item.url || ""),
-        ];
-      });
-
-      const csvContent = "\uFEFF" + [headers.map(escapeCsv).join(","), ...rows.map((r) => r.join(","))].join("\n");
-      triggerDownload(
-        new Blob([csvContent], { type: "text/csv;charset=utf-8;" }),
-        `${makeFilePrefix()}.csv`
-      );
-    });
-
-    document.getElementById("download-json-btn").addEventListener("click", () => {
-      const items = getExportItems();
-      if (!items.length) {
-        alert("다운로드할 검색 결과가 없습니다.");
-        return;
-      }
-
-      const payload = {
-        exported_at: new Date().toISOString(),
-        keyword: lastSearchKeyword || document.getElementById("keyword").value.trim(),
-        view: currentView,
-        sort_by: document.getElementById("sortBy").value,
-        days: Number(document.getElementById("days").value),
-        count: items.length,
-        items,
-      };
-
-      triggerDownload(
-        new Blob([JSON.stringify(payload, null, 2)], { type: "application/json;charset=utf-8;" }),
-        `${makeFilePrefix()}.json`
-      );
-    });
-
     async function runSearch() {
       if (!idToken) {
         alert("먼저 Google 계정으로 로그인해 주세요.");
@@ -1168,7 +1042,6 @@
       const shorts = allItems.filter(isShortsItem).slice(0, limitPerType);
       const videos = allItems.filter((v) => !isShortsItem(v)).slice(0, limitPerType);
 
-      lastSearchKeyword = q;
       lastVideosList = videos;
       lastShortsList = shorts;
 
