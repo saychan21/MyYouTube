@@ -558,6 +558,10 @@
       .trend-panel .mode-switch button, .trend-btn { flex: 1 1 auto; padding: 0 8px; }
     }
 
+    .topic-tag { display: inline-block; font-size: 12px; font-weight: 700; margin-bottom: 3px; }
+    .topic-tag.economy { color: #34d399; }
+    .topic-tag.news { color: #93c5fd; }
+
     /* Analysis Table */
     .analysis { display: grid; grid-template-columns: minmax(0, 1fr) clamp(320px, 24vw, 440px); gap: 16px; align-items: start; margin-bottom: 34px; }
     .analysis-list, .detail { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; }
@@ -667,7 +671,7 @@
           <button type="button" data-region="US">해외</button>
         </div>
         <div class="trend-buttons">
-          <button type="button" class="trend-btn" data-trend="hot" title="최근 24시간에 올라온 영상을 조회수순으로">🔥 핫 트렌드</button>
+          <button type="button" class="trend-btn" data-trend="hot" title="최근 24시간 영상. 경제·재테크와 뉴스·이슈를 먼저 보여 줍니다">🔥 핫 트렌드</button>
           <button type="button" class="trend-btn" data-trend="rising" title="최근 7일 영상을 시간당 조회수와 구독자 대비 조회수로">📈 급상승</button>
           <button type="button" class="trend-btn" data-trend="chart" title="YouTube 공식 순위 (음악, 영화, 게임 위주)">🏆 인기 차트</button>
         </div>
@@ -820,7 +824,7 @@
     const TRENDING_MIN_RATIO = 3;
     const TRENDING_MIN_VIEWS = 1000;
     const MODE_STORAGE_KEY = "my_yt_view_mode_v1";
-    const BASELINE_STORAGE_KEY = "my_yt_channel_baseline_v1";
+    const BASELINE_STORAGE_KEY = "my_yt_channel_baseline_v2";
     const BASELINE_TTL_MS = 24 * 60 * 60 * 1000;
 
     let viewMode = localStorage.getItem(MODE_STORAGE_KEY) === "cards" ? "cards" : "table";
@@ -1537,6 +1541,7 @@
               <td class="c-video"><div class="v-cell">
                 ${v.thumbnail ? `<img src="${escapeHtml(v.thumbnail)}" alt="" loading="lazy" />` : ""}
                 <div>
+                  ${TOPIC_LABEL[v.topic] ? `<span class="topic-tag ${v.topic}">${TOPIC_LABEL[v.topic]}</span>` : ""}
                   <div class="v-title">${escapeHtml(v.title)}</div>
                   <div class="sub">${escapeHtml(v.channel)} · ${fmtAge(a)} · ${formatDuration(v.duration_sec)}</div>
                 </div>
@@ -1665,6 +1670,7 @@
     const runSearch = () => runExclusive(performSearch);
 
     /* Trends: 검색어 없이 버튼으로 보기 */
+    const TOPIC_LABEL = { economy: "경제·재테크", news: "뉴스·이슈" };
     const TREND_LABEL = { hot: "🔥 핫 트렌드", rising: "📈 급상승", chart: "🏆 인기 차트" };
 
     function renderTrendButtons() {
