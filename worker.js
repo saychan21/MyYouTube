@@ -265,6 +265,7 @@ async function fetchVideos(env, params) {
       title: snippet.title || "",
       channelId: snippet.channelId || "",
       channel: snippet.channelTitle || "",
+      category: snippet.categoryId || "",
       published_at: (snippet.publishedAt || "").slice(0, 10),
       published_ts: snippet.publishedAt || "",
       views: Number(stats.viewCount || 0),
@@ -332,13 +333,13 @@ async function handleTrends(env, url, corsHeaders) {
   }
 
   const kv = env.ALLOWED_USERS_KV;
-  const cacheKey = `trend:v1:${region}:${type}`;
+  const cacheKey = `trend:v2:${region}:${type}`;
   const saved = kv ? await kv.get(cacheKey).catch(() => null) : null;
   if (saved) return jsonResponse({ ...JSON.parse(saved), searches: 0 }, 200, corsHeaders);
 
   let result;
   try {
-    result = type === "chart" ? await fetchChart(env, region) : await fetchTrend(env, region, type);
+    result = await { hot: fetchHot, rising: fetchRising, chart: fetchChart }[type](env, region);
   } catch (err) {
     return youtubeErrorResponse(err, corsHeaders);
   }
@@ -357,18 +358,71 @@ async function fetchChart(env, region) {
   return { videos: await addChannelInfo(env, videos), searches: 0 };
 }
 
-async function fetchTrend(env, region, type) {
-  const now = Date.now();
-  const hours = type === "hot" ? 24 : 7 * 24;
-  const params = {
+function trendSearchParams(region, hours) {
+  return {
     part: "snippet",
     type: "video",
     order: "viewCount",
-    publishedAfter: new Date(now - hours * 3600000).toISOString(),
+    publishedAfter: new Date(Date.now() - hours * 3600000).toISOString(),
     regionCode: region,
     relevanceLanguage: region === "KR" ? "ko" : "en",
     maxResults: "50",
   };
+}
+
+/* 핫 트렌드: 경제·재테크와 뉴스·이슈를 따로 찾아 먼저 보여 주고, 나머지 분야를 뒤에 붙입니다. */
+const NEWS_CATEGORY = "25"; // YouTube의 "뉴스/정치"
+const TOPIC_MAX_ITEMS = 20;
+const ECONOMY_QUERY = {
+  KR: "경제|재테크|주식|증시|금리|환율|부동산|투자",
+  US: "economy|stock market|investing|inflation|interest rates|federal reserve",
+};
+const ECONOMY_WORDS =
+  /경제|재테크|주식|증시|주가|코스피|코스닥|나스닥|금리|환율|부동산|집값|청약|투자|물가|인플레|연준|비트코인|가상화폐|암호화폐|ETF|배당|연금|관세|\b(econom(y|ic|ics)|stocks?|stock market|invest(ing|ors?|ment)|inflation|recession|interest rates?|federal reserve|nasdaq|wall street|bitcoin|crypto|tariffs?|housing market)\b/i;
+const ENGLISH_NEWS_COUNTRIES = ["US", "GB", "CA", "AU"];
+
+function trendTopic(v, region) {
+  if (region === "US" && !ENGLISH_NEWS_COUNTRIES.includes(v.country)) return "";
+  if (ECONOMY_WORDS.test(v.title)) return "economy";
+  return v.category === NEWS_CATEGORY ? "news" : "";
+}
+
+async function fetchHot(env, region) {
+  const base = trendSearchParams(region, 24);
+  const settled = await Promise.allSettled(
+    [{ q: ECONOMY_QUERY[region] }, { videoCategoryId: NEWS_CATEGORY }, {}].map((extra) =>
+      youtubeGet(youtubeUrl(env, "search", { ...base, ...extra }))
+    )
+  );
+  const pages = settled.filter((r) => r.status === "fulfilled").map((r) => r.value);
+  if (!pages.length) throw settled[0].reason;
+  for (const r of settled) if (r.status === "rejected") console.error("핫 트렌드 일부 조회 실패", String(r.reason));
+
+  const ids = [...new Set(pages.flatMap((p) => p.items || []).map((i) => i?.id?.videoId).filter(Boolean))];
+  const batches = [];
+  for (let i = 0; i < ids.length; i += 50) batches.push(ids.slice(i, i + 50));
+  const videos = (
+    await Promise.all(batches.map(async (b) => addChannelInfo(env, await fetchVideos(env, { id: b.join(",") }))))
+  )
+    .flat()
+    .filter((v) => isKoreanVideo(v) === (region === "KR"))
+    .map((v) => ({ ...v, topic: trendTopic(v, region) }))
+    .sort((a, b) => b.views - a.views);
+
+  // 경제 영상이 조회수가 큰 뉴스에 밀리지 않도록 번갈아 놓습니다.
+  const pick = (topic) => videos.filter((v) => v.topic === topic).slice(0, TOPIC_MAX_ITEMS);
+  const [economy, news] = [pick("economy"), pick("news")];
+  const first = [];
+  for (let i = 0; i < Math.max(economy.length, news.length); i++) {
+    if (economy[i]) first.push(economy[i]);
+    if (news[i]) first.push(news[i]);
+  }
+  return { videos: [...first, ...videos.filter((v) => !v.topic)], searches: pages.length };
+}
+
+async function fetchRising(env, region) {
+  const now = Date.now();
+  const params = trendSearchParams(region, 7 * 24);
 
   const found = new Map();
   let searches = 0;
@@ -391,8 +445,7 @@ async function fetchTrend(env, region, type) {
     }
   } while (pageToken && found.size < TREND_ENOUGH && searches < TREND_MAX_PAGES);
 
-  const rank = type === "hot" ? (v) => v.views : (v) => risingScore(v, now);
-  return { videos: [...found.values()].sort((a, b) => rank(b) - rank(a)), searches };
+  return { videos: [...found.values()].sort((a, b) => risingScore(b, now) - risingScore(a, now)), searches };
 }
 
 function parseEnvEmails(env) {

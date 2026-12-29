@@ -58,6 +58,11 @@ async function fakeFetch(input) {
     case "/youtube/v3/search":
       if (searchError) return json({ error: { errors: [{ reason: searchError }] } }, 403);
       if (searchPages) {
+        if (searchPages.byTopic) {
+          const key = url.searchParams.get("q") ? "economy" : url.searchParams.get("videoCategoryId") ? "news" : "all";
+          const list = searchPages.byTopic[key];
+          return list ? json({ items: list.map((v) => ({ id: { videoId: v.id } })) }) : json({}, 500);
+        }
         const n = Number(url.searchParams.get("pageToken") || 0);
         return json({
           items: searchPages[n].map((v) => ({ id: { videoId: v.id } })),
@@ -68,7 +73,7 @@ async function fakeFetch(input) {
     case "/youtube/v3/videos":
       if (failYouTubeVideos) return json({}, 500);
       if (url.searchParams.get("chart")) return json({ items: [trendItem({ id: "chart000001" })] });
-      if (searchPages) return json({ items: ids.map((id) => trendItem(searchPages.flat().find((v) => v.id === id))) });
+      if (searchPages) return json({ items: ids.map((id) => trendItem((searchPages.byTopic ? Object.values(searchPages.byTopic) : searchPages).flat().find((v) => v?.id === id))) });
       return json({
         items: ids.map((id, i) => ({
           id,
@@ -91,9 +96,9 @@ async function fakeFetch(input) {
   throw new Error(`예상하지 못한 호출: ${url}`);
 }
 
-const trendItem = ({ id, title = "제목", hoursAgo = 10, views = 1000 }) => ({
+const trendItem = ({ id, title = "제목", hoursAgo = 10, views = 1000, categoryId = "22" }) => ({
   id,
-  snippet: { title, channelId: channelId(1), publishedAt: new Date(START - hoursAgo * 3600000).toISOString() },
+  snippet: { title, categoryId, channelId: channelId(1), publishedAt: new Date(START - hoursAgo * 3600000).toISOString() },
   statistics: { viewCount: String(views) },
   contentDetails: { duration: "PT5M" },
 });
@@ -256,7 +261,7 @@ test("핫 트렌드는 조회수순이고, 저장된 결과는 검색 횟수를 
   const get = async (region) => (await call(`/api/trends?region=${region}&type=hot`, { token })).body;
   const first = await get("KR");
   assert.deepEqual(first.videos.map((v) => v.id), ["kr000000002", "kr000000001"]);
-  assert.equal(first.searches, 1);
+  assert.equal(first.searches, 3);
   fetchCount = 0;
   const second = await get("KR");
   assert.deepEqual(second.videos, first.videos);
@@ -264,10 +269,30 @@ test("핫 트렌드는 조회수순이고, 저장된 결과는 검색 횟수를 
   assert.deepEqual((await get("US")).videos.map((v) => v.id), ["en000000001"]);
 });
 
+test("핫 트렌드는 경제와 뉴스를 번갈아 먼저 보여 준다", async () => {
+  const token = await login("g-user");
+  const economy = [{ id: "eco00000001", title: "금리 인하 전망", views: 10 }, { id: "eco00000002", title: "코스피 급등", views: 20 }];
+  const news = [1, 2, 3].map((n) => ({ id: `news000000${n}`, title: "속보", views: n * 1000, categoryId: "25" }));
+  const all = [{ id: "music000001", title: "뮤직비디오", views: 999999 }, news[2]];
+  searchPages = { byTopic: { economy, news, all } };
+  const first = (await call("/api/trends?region=KR&type=hot", { token })).body;
+  assert.deepEqual(first.videos.map((v) => [v.id, v.topic]), [
+    ["eco00000002", "economy"], ["news0000003", "news"], ["eco00000001", "economy"],
+    ["news0000002", "news"], ["news0000001", "news"], ["music000001", ""],
+  ]);
+
+  // 한 가지 검색이 실패해도 나머지는 보여 줍니다.
+  env.ALLOWED_USERS_KV.data.delete("trend:v2:KR:hot");
+  searchPages = { byTopic: { economy: null, news, all } };
+  const partial = (await call("/api/trends?region=KR&type=hot", { token })).body;
+  assert.equal(partial.searches, 2);
+  assert.equal(partial.videos.length, 4);
+});
+
 test("국내 영상이 모자라면 최대 3번까지만 검색한다", async () => {
   const token = await login("g-user");
   searchPages = Array.from({ length: 5 }, (_, i) => [{ id: `kr00000000${i}` }, { id: `en00000000${i}`, title: "English" }]);
-  const { body } = await call("/api/trends?region=KR&type=hot", { token });
+  const { body } = await call("/api/trends?region=KR&type=rising", { token });
   assert.equal(body.searches, 3);
   assert.equal(body.videos.length, 3);
 });
