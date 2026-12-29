@@ -161,8 +161,9 @@ export default {
         part: "snippet",
         q,
         type: "video",
-        // 좋아요/구독자/떠오르는순은 YouTube 관련도순으로 넉넉히 받은 뒤 아래에서 직접 정렬합니다.
-        order: { date: "date", views: "viewCount" }[sortBy] || "relevance",
+        // 최신순이 아니면 관련도순으로 넉넉히 받아 아래에서 직접 정렬합니다.
+        // (YouTube의 조회수순은 검색어와 거의 상관없는 영상까지 섞입니다.)
+        order: sortBy === "date" ? "date" : "relevance",
         publishedAfter,
         regionCode: "KR",
         relevanceLanguage: "ko",
@@ -181,12 +182,14 @@ export default {
       }
 
       // 조건별 정렬
+      const now = Date.now();
       const sortFn = (a, b) => {
+        if (sortBy === "recommended") return recommendScore(b, now) - recommendScore(a, now);
         if (sortBy === "views") return b.views - a.views;
         if (sortBy === "likes") return b.likes - a.likes;
         if (sortBy === "subscribers") return b.subscribers - a.subscribers;
         if (sortBy === "trending") return subscriberRatio(b) - subscriberRatio(a);
-        if (sortBy === "date") return b.published_at.localeCompare(a.published_at);
+        if (sortBy === "date") return b.published_ts.localeCompare(a.published_ts);
         return b.likes - a.likes;
       };
 
@@ -346,12 +349,24 @@ function isKoreanVideo(v) {
   return v.country === "KR" || HANGUL.test(`${v.title} ${v.channel}`);
 }
 
+const logScale = (x, full) => Math.min(1, Math.log(1 + x) / Math.log(1 + full));
+
+function viewsPerHour(v, now) {
+  return v.views / Math.max(1, (now - Date.parse(v.published_ts)) / 3600000 || Infinity);
+}
+
 // 시간당 조회수와 구독자 대비 조회수를 함께 봅니다. (화면의 점수와 같은 기준값)
 function risingScore(v, now) {
-  const scale = (x, full) => Math.min(1, Math.log(1 + x) / Math.log(1 + full));
-  const hours = Math.max(1, (now - Date.parse(v.published_ts)) / 3600000 || Infinity);
-  const speed = Math.log(1 + v.views / hours);
-  return speed * (0.5 + 0.5 * scale(subscriberRatio(v), 5));
+  return Math.log(1 + viewsPerHour(v, now)) * (0.5 + 0.5 * logScale(subscriberRatio(v), 5));
+}
+
+// 화면의 analyze() 점수에서 채널 평균 대비를 뺀 값. 추천순으로 보여 줄 영상을 고를 때 씁니다.
+function recommendScore(v, now) {
+  const parts = [[20, logScale(viewsPerHour(v, now), 500)]];
+  if (v.subscribers > 0) parts.push([25, logScale(subscriberRatio(v), 5)]);
+  if (v.views > 0 && v.likes > 0) parts.push([10, Math.min(1, v.likes / v.views / 0.05)]);
+  const score = parts.reduce((sum, [w, s]) => sum + w * s, 0) / parts.reduce((sum, [w]) => sum + w, 0);
+  return v.views < 1000 ? score - 1 : score; // 조회수가 너무 적으면 뒤로
 }
 
 async function handleTrends(env, url, corsHeaders) {
