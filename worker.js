@@ -171,15 +171,23 @@ export default {
       };
 
       // 한 번만 검색하면 쇼츠가 대부분을 차지하므로 4~20분 영상을 따로 한 번 더 찾습니다. (하루 100회 한도 중 2회)
-      let enriched;
-      let searches;
-      try {
-        const pages = await searchAll(env, [params, { ...params, videoDuration: "medium" }]);
-        searches = pages.length;
-        enriched = await fetchVideosByIds(env, videoIdsOf(pages));
-      } catch (err) {
-        return youtubeErrorResponse(err, corsHeaders);
+      // 정렬과 개수는 아래에서 처리하므로, 검색어·기간·검색 방식이 같으면 저장된 결과를 다시 씁니다.
+      const cacheKey = await searchCacheKey(q, days, params.order);
+      let found = await readCache(env, cacheKey);
+      let searches = 0;
+      if (!found) {
+        try {
+          const list = [params, { ...params, videoDuration: "medium" }];
+          const pages = await searchAll(env, list);
+          searches = pages.length;
+          found = { videos: await fetchVideosByIds(env, videoIdsOf(pages)), fetched_at: Date.now() };
+          // 일부 검색이 실패한 결과는 저장하지 않습니다.
+          if (pages.length === list.length && found.videos.length) await writeCache(env, cacheKey, found);
+        } catch (err) {
+          return youtubeErrorResponse(err, corsHeaders);
+        }
       }
+      const enriched = found.videos;
 
       // 조건별 정렬
       const now = Date.now();
@@ -209,7 +217,8 @@ export default {
           regularVideos: videosSorted,
           shortsVideos: shortsSorted,
           searches,
-          quota_used: 2,
+          fetched_at: found.fetched_at,
+          quota_used: searches,
         },
         200,
         corsHeaders
@@ -219,6 +228,33 @@ export default {
     return jsonResponse({ error: "Not found" }, 404, corsHeaders);
   },
 };
+
+/* 조회 결과 저장: 같은 내용을 다시 볼 때 YouTube 검색 횟수를 쓰지 않습니다. */
+const CACHE_SEC = 60 * 60;
+
+async function readCache(env, key) {
+  try {
+    const raw = await env.ALLOWED_USERS_KV?.get(key);
+    return raw ? JSON.parse(raw) : null;
+  } catch (err) {
+    console.error("저장된 결과 읽기 실패", String(err));
+    return null;
+  }
+}
+
+async function writeCache(env, key, data) {
+  try {
+    await env.ALLOWED_USERS_KV?.put(key, JSON.stringify(data), { expirationTtl: CACHE_SEC });
+  } catch (err) {
+    console.error("결과 저장 실패", String(err));
+  }
+}
+
+async function searchCacheKey(q, days, order) {
+  const text = JSON.stringify([q.replace(/\s+/g, " ").toLowerCase(), days, order]);
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return `search:v1:${toBase64Url(new Uint8Array(hash))}`;
+}
 
 /* YouTube 호출 공통 */
 class YouTubeError extends Error {
@@ -339,7 +375,6 @@ async function addChannelInfo(env, videos) {
 
 /* 핫 트렌드 / 급상승 / 인기 차트
    YouTube의 mostPopular 차트는 음악·영화·게임 위주라서, 앞의 두 가지는 최근 영상을 검색해 직접 고릅니다. */
-const TREND_CACHE_SEC = 60 * 60;
 const TREND_MAX_PAGES = 3; // 한 번 새로 뽑을 때 쓰는 최대 검색 횟수
 const TREND_ENOUGH = 20;
 const TREND_MAX_ITEMS = 50;
@@ -379,10 +414,9 @@ async function handleTrends(env, url, corsHeaders) {
     return jsonResponse({ error: "서버에 YT_API_KEY가 설정되지 않았습니다." }, 500, corsHeaders);
   }
 
-  const kv = env.ALLOWED_USERS_KV;
   const cacheKey = `trend:v2:${region}:${type}`;
-  const saved = kv ? await kv.get(cacheKey).catch(() => null) : null;
-  if (saved) return jsonResponse({ ...JSON.parse(saved), searches: 0 }, 200, corsHeaders);
+  const saved = await readCache(env, cacheKey);
+  if (saved) return jsonResponse({ ...saved, searches: 0 }, 200, corsHeaders);
 
   let result;
   try {
@@ -392,11 +426,7 @@ async function handleTrends(env, url, corsHeaders) {
   }
 
   const data = { videos: result.videos.slice(0, TREND_MAX_ITEMS), fetched_at: Date.now() };
-  if (kv && data.videos.length) {
-    await kv
-      .put(cacheKey, JSON.stringify(data), { expirationTtl: TREND_CACHE_SEC })
-      .catch((err) => console.error("트렌드 저장 실패", String(err)));
-  }
+  if (data.videos.length) await writeCache(env, cacheKey, data);
   return jsonResponse({ ...data, searches: result.searches }, 200, corsHeaders);
 }
 
