@@ -14,6 +14,7 @@ let google; // 가짜 Google 토큰 → 응답 내용
 let failYouTubeVideos;
 let searchPages; // 검색어 없는 검색이 돌려줄 페이지별 영상
 let searchError;
+let failMediumSearch;
 let searchCalls;
 let player; // 영상별 화면 크기
 
@@ -29,7 +30,7 @@ function fakeKV() {
     put: async (k, value, opts = {}) => {
       const size = Buffer.byteLength(JSON.stringify(opts.metadata ?? null));
       assert.ok(size <= 1024, `KV 메타데이터 한도 초과: ${size}바이트`);
-      data.set(k, { value, metadata: opts.metadata });
+      data.set(k, { value, metadata: opts.metadata, ttl: opts.expirationTtl });
     },
     delete: async (k) => void data.delete(k),
     // 실제 KV처럼 여러 페이지로 나눠 돌려줍니다.
@@ -71,6 +72,7 @@ async function fakeFetch(input) {
           ...(searchPages[n + 1] ? { nextPageToken: String(n + 1) } : {}),
         });
       }
+      if (failMediumSearch && url.searchParams.get("videoDuration")) return json({}, 500);
       searchCalls.push(Object.fromEntries(url.searchParams));
       return json({ items: ["aaaaaaaaaaa", url.searchParams.get("videoDuration") ? "ccccccccccc" : "bbbbbbbbbbb"].map((videoId) => ({ id: { videoId } })) });
     case "/youtube/v3/videos":
@@ -139,6 +141,7 @@ beforeEach(() => {
   failYouTubeVideos = false;
   searchPages = null;
   searchError = null;
+  failMediumSearch = false;
   searchCalls = [];
   player = {};
   const info = (email, extra) => ({ email, email_verified: "true", aud: "client-id", ...extra });
@@ -252,6 +255,35 @@ test("추천순은 구독자 대비와 속도가 높은 영상을 위에 둔다"
   ]];
   const { body } = await call("/api/search?q=a&sortBy=recommended", { token });
   assert.deepEqual(body.videos.map((v) => v.id), ["best0000001", "low00000001", "tiny0000001"]);
+});
+
+test("같은 검색은 1시간 동안 저장된 결과를 쓴다", async () => {
+  const token = await login("g-user");
+  const search = async (query) => (await call(`/api/search?${query}`, { token })).body;
+  const first = await search("q=AI%20Agent&sortBy=recommended");
+  assert.equal(first.searches, 2);
+
+  fetchCount = 0;
+  mock.timers.setTime(START + 600000);
+  const again = await search("q=ai%20%20agent&sortBy=views&perType=30");
+  assert.deepEqual([again.searches, fetchCount], [0, 0]);
+  assert.equal(again.fetched_at, first.fetched_at);
+  assert.equal(again.videos.length, first.videos.length);
+  assert.equal((await call("/api/library", { token })).body.history[0].n, 2); // 검색어 기록은 그대로 셈
+
+  for (const other of ["q=other", "q=ai%20agent&days=90", "q=ai%20agent&sortBy=date"]) {
+    assert.equal((await search(other)).searches, 2, other);
+  }
+  const ttl = [...env.ALLOWED_USERS_KV.data].filter(([k]) => k.startsWith("search:")).map(([, v]) => v.ttl);
+  assert.deepEqual(ttl, [3600, 3600, 3600, 3600]);
+});
+
+test("일부 검색이 실패한 결과는 저장하지 않는다", async () => {
+  const token = await login("g-user");
+  failMediumSearch = true;
+  assert.equal((await call("/api/search?q=a", { token })).body.searches, 1);
+  failMediumSearch = false;
+  assert.equal((await call("/api/search?q=a", { token })).body.searches, 2);
 });
 
 test("3분 이하 세로 영상은 쇼츠, 가로 영상은 일반으로 나눈다", async () => {
