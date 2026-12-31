@@ -102,10 +102,10 @@ async function fakeFetch(input) {
   throw new Error(`예상하지 못한 호출: ${url}`);
 }
 
-const trendItem = ({ id, title = "제목", hoursAgo = 10, views = 1000, categoryId = "22" }) => ({
+const trendItem = ({ id, title = "제목", hoursAgo = 10, views = 1000, categoryId = "22", comments = 100, ...more }) => ({
   id,
-  snippet: { title, categoryId, channelId: channelId(1), publishedAt: new Date(START - hoursAgo * 3600000).toISOString() },
-  statistics: { viewCount: String(views) },
+  snippet: { title, categoryId, channelId: channelId(1), ...more, publishedAt: new Date(START - hoursAgo * 3600000).toISOString() },
+  statistics: { viewCount: String(views), ...(comments === null ? {} : { commentCount: String(comments) }) },
   contentDetails: { duration: "PT5M" },
 });
 
@@ -286,6 +286,29 @@ test("일부 검색이 실패한 결과는 저장하지 않는다", async () => 
   assert.equal((await call("/api/search?q=a", { token })).body.searches, 2);
 });
 
+test("추천순은 댓글이 거의 없는 영상과 AI 음악을 뒤로 보낸다", async () => {
+  const token = await login("g-user");
+  const music = { categoryId: "10", views: 900000 };
+  searchPages = [[
+    { id: "aimusic0001", title: "새벽 감성", description: "Made with Suno", ...music },
+    { id: "aimusic0002", title: "[AI 커버] 봄날", views: 900000 },
+    { id: "nocomment01", views: 500000, comments: 3 },
+    { id: "closed00001", views: 5000, comments: null },
+    { id: "realmusic01", title: "신곡 MV", ...music },
+    { id: "tutorial001", title: "Suno로 AI 음악 만드는 방법", views: 90000 },
+  ]];
+  const { body } = await call("/api/search?q=a&sortBy=recommended", { token });
+  const ids = body.videos.map((v) => v.id);
+  assert.deepEqual(new Set(ids.slice(0, 3)), new Set(["realmusic01", "tutorial001", "closed00001"]));
+  assert.equal(ids[3], "nocomment01");
+  assert.deepEqual(body.videos.filter((v) => v.ai_music).map((v) => v.id).sort(), ["aimusic0001", "aimusic0002"]);
+  assert.deepEqual(new Set(ids.slice(4)), new Set(["aimusic0001", "aimusic0002"]));
+  assert.equal(body.videos.find((v) => v.id === "closed00001").comments, null);
+
+  const rising = (await call("/api/trends?region=KR&type=rising", { token })).body.videos;
+  assert.ok(rising.slice(-2).every((v) => v.ai_music));
+});
+
 test("3분 이하 세로 영상은 쇼츠, 가로 영상은 일반으로 나눈다", async () => {
   const token = await login("g-user");
   player = {
@@ -347,7 +370,7 @@ test("핫 트렌드는 경제와 뉴스를 번갈아 먼저 보여 준다", asyn
   ]);
 
   // 한 가지 검색이 실패해도 나머지는 보여 줍니다.
-  env.ALLOWED_USERS_KV.data.delete("trend:v2:KR:hot");
+  env.ALLOWED_USERS_KV.data.delete("trend:v3:KR:hot");
   searchPages = { byTopic: { economy: null, news, all } };
   const partial = (await call("/api/trends?region=KR&type=hot", { token })).body;
   assert.equal(partial.searches, 2);
