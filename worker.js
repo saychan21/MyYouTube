@@ -192,7 +192,7 @@ export default {
       // 조건별 정렬
       const now = Date.now();
       const sortFn = (a, b) => {
-        if (sortBy === "recommended") return recommendScore(b, now) - recommendScore(a, now);
+        if (sortBy === "recommended") return byRecommend((v) => recommendScore(v, now))(a, b);
         if (sortBy === "views") return b.views - a.views;
         if (sortBy === "likes") return b.likes - a.likes;
         if (sortBy === "subscribers") return b.subscribers - a.subscribers;
@@ -253,7 +253,7 @@ async function writeCache(env, key, data) {
 async function searchCacheKey(q, days, order) {
   const text = JSON.stringify([q.replace(/\s+/g, " ").toLowerCase(), days, order]);
   const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-  return `search:v1:${toBase64Url(new Uint8Array(hash))}`;
+  return `search:v2:${toBase64Url(new Uint8Array(hash))}`;
 }
 
 /* YouTube 호출 공통 */
@@ -320,6 +320,23 @@ function isShortsVideo(item) {
   return sec <= 60 || (sec <= 180 && width > 0 && height > width);
 }
 
+/* AI 음악 구분: API가 AI 제작 여부를 알려 주지 않아 글로 판단합니다.
+   음악 분야는 제목·채널명·설명·태그를, 다른 분야는 제목만 봅니다. 만드는 법을 알려 주는 영상은 제외합니다. */
+const MUSIC_CATEGORY = "10";
+const AI_MUSIC_WORDS =
+  /\b(suno|udio)\b|\bAI[\s-]*(generated|music|songs?|covers?|vocals?|singer|playlist|음악|뮤직|노래|커버|가수|보컬|작곡|플레이리스트|플리)|(generated|made|created|composed)\s+(by|with|using)\s+AI\b|\bAI\s*(로|가|를\s*(활용|이용|사용)해)\s*(만든|만들|제작|작곡|생성|부른)|인공지능\s*(음악|노래|작곡|가수|커버)/i;
+const TUTORIAL_WORDS = /만드는|만들기|만드세요|방법|사용법|하는\s*법|강의|강좌|수익|리뷰|비교|how to|tutorial|guide|review/i;
+
+function isAiMusic(snippet) {
+  const title = snippet.title || "";
+  if (TUTORIAL_WORDS.test(title)) return false;
+  if (snippet.categoryId !== MUSIC_CATEGORY) return AI_MUSIC_WORDS.test(title);
+  return AI_MUSIC_WORDS.test([title, snippet.channelTitle, snippet.description, ...(snippet.tags || [])].join("\n"));
+}
+
+// 추천 성격의 목록에서는 AI 음악을 맨 뒤로 보냅니다.
+const byRecommend = (score) => (a, b) => Number(a.ai_music) - Number(b.ai_music) || score(b) - score(a);
+
 async function fetchVideos(env, params) {
   const data = await youtubeGet(
     youtubeUrl(env, "videos", { part: "snippet,statistics,contentDetails,player", ...PLAYER_SIZE, ...params })
@@ -341,6 +358,8 @@ async function fetchVideos(env, params) {
       published_ts: snippet.publishedAt || "",
       views: Number(stats.viewCount || 0),
       likes: Number(stats.likeCount || 0),
+      comments: stats.commentCount === undefined ? null : Number(stats.commentCount), // null이면 댓글 사용 중지
+      ai_music: isAiMusic(snippet),
       subscribers: 0,
       duration: durationIso,
       duration_sec: durationSec,
@@ -401,7 +420,13 @@ function recommendScore(v, now) {
   if (v.subscribers > 0) parts.push([25, logScale(subscriberRatio(v), 5)]);
   if (v.views > 0 && v.likes > 0) parts.push([10, Math.min(1, v.likes / v.views / 0.05)]);
   const score = parts.reduce((sum, [w, s]) => sum + w * s, 0) / parts.reduce((sum, [w]) => sum + w, 0);
-  return v.views < 1000 ? score - 1 : score; // 조회수가 너무 적으면 뒤로
+  // 조회수가 너무 적거나 댓글이 거의 없으면 뒤로
+  return score - (v.views < 1000 ? 1 : 0) - (hasFewComments(v) ? 1 : 0);
+}
+
+// 조회수 1만 회당 댓글이 1개도 안 되는 영상. 댓글을 막아 둔 영상(null)은 판단하지 않습니다. (화면에도 같은 기준)
+function hasFewComments(v) {
+  return v.comments !== null && v.views >= 1000 && v.comments < v.views / 10000;
 }
 
 async function handleTrends(env, url, corsHeaders) {
@@ -414,7 +439,7 @@ async function handleTrends(env, url, corsHeaders) {
     return jsonResponse({ error: "서버에 YT_API_KEY가 설정되지 않았습니다." }, 500, corsHeaders);
   }
 
-  const cacheKey = `trend:v2:${region}:${type}`;
+  const cacheKey = `trend:v3:${region}:${type}`;
   const saved = await readCache(env, cacheKey);
   if (saved) return jsonResponse({ ...saved, searches: 0 }, 200, corsHeaders);
 
@@ -459,6 +484,7 @@ const ECONOMY_WORDS =
 const ENGLISH_NEWS_COUNTRIES = ["US", "GB", "CA", "AU"];
 
 function trendTopic(v, region) {
+  if (v.ai_music) return "";
   if (region === "US" && !ENGLISH_NEWS_COUNTRIES.includes(v.country)) return "";
   if (ECONOMY_WORDS.test(v.title)) return "economy";
   return v.category === NEWS_CATEGORY ? "news" : "";
@@ -474,7 +500,7 @@ async function fetchHot(env, region) {
   const videos = (await fetchVideosByIds(env, videoIdsOf(pages)))
     .filter((v) => isKoreanVideo(v) === (region === "KR"))
     .map((v) => ({ ...v, topic: trendTopic(v, region) }))
-    .sort((a, b) => b.views - a.views);
+    .sort(byRecommend((v) => v.views));
 
   // 경제 영상이 조회수가 큰 뉴스에 밀리지 않도록 번갈아 놓습니다.
   const pick = (topic) => videos.filter((v) => v.topic === topic).slice(0, TOPIC_MAX_ITEMS);
@@ -512,7 +538,7 @@ async function fetchRising(env, region) {
     }
   } while (pageToken && found.size < TREND_ENOUGH && searches < TREND_MAX_PAGES);
 
-  return { videos: [...found.values()].sort((a, b) => risingScore(b, now) - risingScore(a, now)), searches };
+  return { videos: [...found.values()].sort(byRecommend((v) => risingScore(v, now))), searches };
 }
 
 function parseEnvEmails(env) {
@@ -635,6 +661,8 @@ function toFavorite(v) {
     published_ts: String(v.published_ts || "").slice(0, 30),
     views: num(v.views),
     likes: num(v.likes),
+    comments: Number.isFinite(v.comments) ? num(v.comments) : null,
+    ai_music: v.ai_music === true,
     subscribers: num(v.subscribers),
     duration_sec: num(v.duration_sec),
     is_shorts: Boolean(v.is_shorts),
