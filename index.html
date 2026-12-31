@@ -604,6 +604,7 @@
     .detail li { margin-bottom: 4px; }
     .metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 14px 0; }
     .metric { background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 9px 11px; }
+    .metric:last-child:nth-child(odd) { grid-column: 1 / -1; }
     .metric span { display: block; font-size: 13px; color: var(--muted); }
     .metric strong { font-size: 18px; }
     .detail-actions { display: flex; gap: 8px; }
@@ -1373,6 +1374,11 @@
       return v.subscribers > 0 && v.views >= TRENDING_MIN_VIEWS && v.views / v.subscribers >= TRENDING_MIN_RATIO;
     }
 
+    // 조회수 1만 회당 댓글이 1개도 안 되는 영상 (서버와 같은 기준). 댓글 수를 모르면 판단하지 않음
+    function hasFewComments(v) {
+      return typeof v.comments === "number" && v.views >= TRENDING_MIN_VIEWS && v.comments < v.views / 10000;
+    }
+
     function analyze(v) {
       const base = channelMedian(v);
       const published = Date.parse(v.published_ts || v.published_at);
@@ -1400,7 +1406,21 @@
       if (verdict === "strong" && channelX === null) verdict = "good";
       if (v.views < TRENDING_MIN_VIEWS && (verdict === "strong" || verdict === "good")) verdict = "watch";
 
-      return { v, base, channelX, subX, vph, likeRate, score, verdict, hours, published: published || 0 };
+      // 반응이 거의 없거나 AI 음악이면 추천하지 않음
+      let warning = "";
+      let finalScore = score;
+      if (hasFewComments(v)) {
+        warning = `조회수 ${fmtCount(v.views)}회에 댓글이 ${v.comments}개뿐이라 추천에서 뺐습니다.`;
+        finalScore = Math.min(finalScore, 59);
+        if (verdict === "strong" || verdict === "good") verdict = "watch";
+      }
+      if (v.ai_music) {
+        warning = "AI로 만든 음악으로 보여 추천에서 뺐습니다.";
+        finalScore = Math.min(finalScore, 39);
+        verdict = "low";
+      }
+
+      return { v, warning, base, channelX, subX, vph, likeRate, score: finalScore, verdict, hours, published: published || 0 };
     }
 
     const VERDICT_LABEL = { strong: "강력추천", good: "추천", watch: "보통", low: "비추천" };
@@ -1426,7 +1446,8 @@
     function explain(a) {
       const { v } = a;
       const good = [];
-      const care = [];
+      const care = a.warning ? [a.warning] : [];
+      if (v.comments === null && !v.saved_at) care.push("댓글을 막아 둔 영상입니다.");
       if (a.channelX !== null) {
         if (a.channelX >= 1.5) good.push(`이 채널의 최근 영상 중앙값(${fmtCount(a.base)}회)의 ${fmtRatio(a.channelX)}입니다.`);
         else if (a.channelX < 1) care.push(`이 채널의 최근 영상 중앙값(${fmtCount(a.base)}회)보다 조회수가 낮습니다.`);
@@ -1517,6 +1538,7 @@
         if (tableSort === "rank") return a.v.rank === undefined ? a.score : 1000 - a.v.rank;
         if (tableSort === "date") return a.published;
         if (["views", "likes", "subscribers"].includes(tableSort)) return a.v[tableSort] ?? -1;
+        if (tableSort === "score") return a.score - (a.v.ai_music ? 100 : 0); // AI 음악은 맨 뒤
         return a[tableSort] ?? -1;
       };
       return rows.sort((a, b) => value(b) - value(a));
@@ -1580,7 +1602,7 @@
                 <div class="sub">조회수 ${fmtCount(v.views)}</div>
               </td>
               <td class="c-views num">${fmtCount(v.views)}</td>
-              <td class="c-reason">${why.good[0] || why.care[0] || "뚜렷한 특징이 없습니다."}</td>
+              <td class="c-reason">${a.warning || why.good[0] || why.care[0] || "뚜렷한 특징이 없습니다."}</td>
             </tr>
           `;
         }).join("");
@@ -1613,6 +1635,7 @@
           ${metric("구독자 대비", a.subX !== null ? fmtRatio(a.subX) : "–")}
           ${metric("시간당 조회수", a.vph !== null ? `${fmtCount(a.vph)}회` : "–")}
           ${metric("좋아요 비율", a.likeRate !== null ? `${(a.likeRate * 100).toFixed(1)}%` : "–")}
+          ${v.comments === undefined ? "" : metric("댓글", v.comments === null ? "–" : `${v.comments.toLocaleString()}개`)}
         </div>
         <div class="detail-actions">
           <a href="${escapeHtml(v.url)}" target="_blank" rel="noopener noreferrer">YouTube에서 보기</a>
