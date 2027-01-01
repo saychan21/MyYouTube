@@ -572,6 +572,18 @@
       .trend-panel .mode-switch button, .trend-btn { flex: 1 1 auto; padding: 0 8px; }
     }
 
+    /* Refresh */
+    .toolbar-right { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+    .refresh-btn { height: 40px; font-weight: 600; cursor: pointer; background: var(--surface); }
+    .refresh-btn:hover { border-color: var(--muted); }
+    .refresh-btn:disabled { opacity: 0.6; cursor: wait; }
+    .refresh-btn small { color: var(--muted); font-weight: 400; margin-left: 4px; }
+    .pull-hint {
+      position: fixed; top: 0; left: 50%; z-index: 30; padding: 10px 18px; border-radius: 999px;
+      background: var(--accent); color: #fff; font-size: 15px; font-weight: 600; white-space: nowrap;
+      transform: translate(-50%, -60px); pointer-events: none;
+    }
+
     .topic-tag { display: inline-block; font-size: 12px; font-weight: 700; margin-bottom: 3px; }
     .topic-tag.economy { color: #34d399; }
     .topic-tag.news { color: #93c5fd; }
@@ -734,9 +746,12 @@
           <button class="tab-btn" data-view="trending" type="button">🔥 떠오르는 영상</button>
           <button class="tab-btn" data-view="favorites" type="button">★ 즐겨찾기 <span id="fav-count">0</span></button>
         </div>
-        <div class="mode-switch" role="group" aria-label="보기 방식">
-          <button type="button" data-mode="table">분석표</button>
-          <button type="button" data-mode="cards">카드</button>
+        <div class="toolbar-right">
+          <button type="button" class="refresh-btn hidden" id="refresh-btn"></button>
+          <div class="mode-switch" role="group" aria-label="보기 방식">
+            <button type="button" data-mode="table">분석표</button>
+            <button type="button" data-mode="cards">카드</button>
+          </div>
         </div>
       </div>
 
@@ -823,6 +838,8 @@
     </section>
   </div>
 
+  <div class="pull-hint" id="pull-hint" aria-hidden="true"></div>
+
   <script>
     const GOOGLE_CLIENT_ID = "475688700483-gtjr22eprneppjn06dj5nk6f3l97ns30.apps.googleusercontent.com";
     const WORKER_URL = "https://my-yt-search-api.saychan21.workers.dev";
@@ -853,6 +870,7 @@
     let hasSearched = false;
     let searching = false;
     let resultAt = null; // 결과를 YouTube에서 가져온 시각
+    let lastSearch = null; // 마지막 키워드 검색 조건 { q, days, sortBy, limitPerType }
     let activeTrend = null; // 버튼으로 뽑은 결과를 보는 중이면 { type, region }
     let trendRegion = localStorage.getItem(REGION_STORAGE_KEY) === "US" ? "US" : "KR";
     let baselineLoading = false;
@@ -899,6 +917,7 @@
       lastShortsList = [];
       hasSearched = false;
       activeTrend = null;
+      lastSearch = null;
       setStatus(message);
       document.getElementById("app-section").classList.add("hidden");
       document.getElementById("logout-btn").classList.add("hidden");
@@ -1530,6 +1549,7 @@
         b.setAttribute("aria-pressed", String(b.dataset.mode === viewMode));
       });
 
+      renderRefreshButton();
       const rows = sortRows(items.map(analyze));
       const cards = viewMode === "cards";
       document.getElementById("analysis-section").classList.toggle("hidden", cards);
@@ -1722,7 +1742,7 @@
         searching = busy;
         btn.disabled = busy;
         btn.textContent = busy ? "검색 중..." : "검색";
-        document.querySelectorAll("[data-trend], [data-region]").forEach((b) => { b.disabled = busy; });
+        document.querySelectorAll("[data-trend], [data-region], #refresh-btn").forEach((b) => { b.disabled = busy; });
       };
       setBusy(true);
       try {
@@ -1732,7 +1752,7 @@
       }
     }
 
-    const runSearch = () => runExclusive(performSearch);
+    const runSearch = () => runExclusive(() => performSearch());
 
     /* Trends: 검색어 없이 버튼으로 보기 */
     const TOPIC_LABEL = { economy: "경제·재테크", news: "뉴스·이슈" };
@@ -1749,16 +1769,17 @@
       });
     }
 
-    async function loadTrend(type) {
+    // refresh: "" 처음 보기, "cache" 저장된 결과 다시 보기, "fresh" 새로 가져오기
+    async function loadTrend(type, refresh = "") {
       const region = trendRegion;
-      if (currentView === "favorites" || currentView === "trending") currentView = "all";
+      if (!refresh && (currentView === "favorites" || currentView === "trending")) currentView = "all";
       detailOpen = false;
       renderResults();
       showSearching();
 
       let data;
       try {
-        data = await callApi(`/api/trends?region=${region}&type=${type}`);
+        data = await callApi(`/api/trends?region=${region}&type=${type}${refresh ? `&refresh=${refresh}` : ""}`);
       } catch (err) {
         if (err.status === 401 || err.status === 403) {
           setLoggedOutUI("세션이 만료되었거나 권한이 없습니다. 다시 로그인해 주세요.");
@@ -1773,11 +1794,13 @@
       }
       if (!idToken) return; // 불러오는 동안 로그아웃한 경우
 
+      recordSearches(data.searches || 0);
+      if (refresh && data.fetched_at < resultAt) return renderResults(); // 저장이 늦게 퍼져 더 옛날 결과가 온 경우
+
       const items = (data.videos || []).map((v, rank) => ({ ...v, rank }));
       activeTrend = { type, region };
       resultAt = data.fetched_at;
-      tableSort = "rank";
-      recordSearches(data.searches || 0);
+      if (!refresh) tableSort = "rank";
       showNewResults(items.filter((v) => !isShortsItem(v)), items.filter(isShortsItem));
     }
 
@@ -1808,16 +1831,75 @@
 
     renderTrendButtons();
 
-    async function performSearch() {
+    /* Refresh: 당기면 저장된 결과를 다시 보고(횟수 0), 버튼을 누르면 새로 가져옵니다. */
+    function refreshResults(refresh) {
+      if (currentView === "favorites") return runExclusive(loadLibrary);
+      if (activeTrend) return runExclusive(() => loadTrend(activeTrend.type, refresh));
+      if (lastSearch) return runExclusive(() => performSearch(refresh));
+    }
+
+    function renderRefreshButton() {
+      const btn = document.getElementById("refresh-btn");
+      const cost = activeTrend ? { hot: "검색 3회", rising: "검색 1~3회", chart: "검색 0회" }[activeTrend.type] : "검색 2회";
+      btn.classList.toggle("hidden", currentView === "favorites" || !hasSearched);
+      btn.innerHTML = `🔄 새로 가져오기 <small>${cost}</small>`;
+    }
+
+    document.getElementById("refresh-btn").addEventListener("click", () => refreshResults("fresh"));
+
+    const PULL_DISTANCE = 90;
+    let pull = null; // 당기는 중이면 { x, y, distance }
+
+    function showPullHint(distance) {
+      const hint = document.getElementById("pull-hint");
+      hint.textContent = distance >= PULL_DISTANCE ? "놓으면 다시 불러옵니다" : "당겨서 다시 불러오기";
+      hint.style.transform = `translate(-50%, ${Math.min(distance / 2, 60) - 46}px)`;
+    }
+
+    function endPull() {
+      pull = null;
+      document.getElementById("pull-hint").style.transform = "";
+    }
+
+    document.addEventListener("touchstart", (e) => {
+      // 다시 불러올 결과가 없으면 브라우저의 원래 새로고침에 맡깁니다.
+      const canPull = e.touches.length === 1 && window.scrollY <= 0 && !searching && idToken
+        && (hasSearched || currentView === "favorites") && !e.target.closest("input, select, .detail.open")
+        && !(e.target.closest(".table-scroll")?.scrollTop > 0);
+      pull = canPull ? { x: e.touches[0].clientX, y: e.touches[0].clientY, distance: 0 } : null;
+    }, { passive: true });
+
+    document.addEventListener("touchmove", (e) => {
+      if (!pull) return;
+      const distance = e.touches[0].clientY - pull.y;
+      const sideways = Math.abs(e.touches[0].clientX - pull.x) > Math.abs(distance);
+      if (e.touches.length > 1 || (!pull.distance && (distance <= 0 || sideways))) return endPull();
+      if (e.cancelable) e.preventDefault(); // 브라우저가 페이지 전체를 새로고침하지 않게
+      pull.distance = Math.max(1, distance);
+      showPullHint(pull.distance);
+    }, { passive: false });
+
+    document.addEventListener("touchend", () => {
+      const refresh = pull && pull.distance >= PULL_DISTANCE;
+      endPull();
+      if (refresh) refreshResults("cache");
+    });
+    document.addEventListener("touchcancel", endPull);
+
+    async function performSearch(refresh = "") {
       if (!idToken) {
         alert("먼저 Google 계정으로 로그인해 주세요.");
         return;
       }
 
-      const q = document.getElementById("keyword").value.trim();
-      const days = document.getElementById("days").value;
-      const limitPerType = Number(document.getElementById("resultLimit").value || 10);
-      const sortBy = document.getElementById("sortBy").value;
+      // 새로고침은 입력란에 새로 적은 내용이 아니라 지금 보고 있는 검색을 다시 합니다.
+      const search = refresh ? lastSearch : {
+        q: document.getElementById("keyword").value.trim(),
+        days: document.getElementById("days").value,
+        limitPerType: Number(document.getElementById("resultLimit").value || 10),
+        sortBy: document.getElementById("sortBy").value,
+      };
+      const { q, days, limitPerType, sortBy } = search;
 
       if (!q) {
         alert("검색 키워드를 입력하세요.");
@@ -1835,6 +1917,7 @@
         sortBy,
         limit: String(limitPerType),
         perType: String(limitPerType),
+        ...(refresh ? { refresh } : {}),
       });
 
       let res;
@@ -1863,16 +1946,20 @@
 
       const data = await res.json();
       if (!idToken) return; // 검색하는 동안 로그아웃한 경우
+      recordSearches(data.searches ?? 1);
+      if (refresh && data.fetched_at < resultAt) return renderResults(); // 저장이 늦게 퍼져 더 옛날 결과가 온 경우
       const allItems = Array.isArray(data.videos) ? data.videos : [];
 
       const shorts = allItems.filter(isShortsItem).slice(0, limitPerType);
       const videos = allItems.filter((v) => !isShortsItem(v)).slice(0, limitPerType);
 
-      recordSearches(data.searches ?? 1);
       activeTrend = null;
+      lastSearch = search;
       resultAt = data.fetched_at;
-      tableSort = SORT_KEY[sortBy];
-      addHistoryLocally(q);
+      if (!refresh) {
+        tableSort = SORT_KEY[sortBy];
+        addHistoryLocally(q);
+      }
       showNewResults(videos, shorts);
     }
 
