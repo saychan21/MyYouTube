@@ -441,10 +441,12 @@
       overflow: hidden;
     }
 
-    .card.shorts-card .thumb-wrap {
-      aspect-ratio: 9 / 14;
-      max-height: 360px;
-    }
+    /* 쇼츠: 세로 화면 그대로 (그림 양옆의 빈 띠는 잘라 냄) */
+    .card.shorts-card .thumb-wrap { aspect-ratio: 9 / 16; }
+    #shorts-grid { grid-template-columns: repeat(auto-fill, minmax(min(190px, calc(50% - 8px)), 1fr)); }
+    #shorts-grid .empty-box { grid-column: 1 / -1; }
+    .card, .card .title, .v-cell > div { min-width: 0; }
+    .card .title, .card .channel, .v-cell, .detail { overflow-wrap: anywhere; }
 
     .thumb-wrap img {
       width: 100%;
@@ -613,6 +615,7 @@
     .verdict.low { color: var(--muted); background: var(--surface-2); border-color: var(--border); }
     .v-cell { display: flex; gap: 14px; align-items: center; min-width: 330px; }
     .v-cell img { width: clamp(160px, 20cqi, 260px); aspect-ratio: 16 / 9; object-fit: cover; border-radius: 8px; flex: none; background: #000; }
+    .v-cell img.short { --slot: clamp(160px, 20cqi, 260px); width: 96px; aspect-ratio: 9 / 16; margin-inline: calc((var(--slot) - 96px) / 2); }
     .v-title { font-size: 16px; font-weight: 700; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
     .sub { color: var(--muted); font-size: 13px; font-weight: 400; white-space: nowrap; }
     .v-cell .sub { white-space: normal; }
@@ -622,7 +625,9 @@
     .score small { font-size: 12px; font-weight: 500; color: var(--muted); }
 
     .detail { padding: 16px; position: sticky; top: 16px; max-height: calc(100vh - 32px); overflow: auto; }
-    .detail > img { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 12px; display: block; margin-bottom: 14px; background: #000; }
+    .detail > img.short { width: min(100%, 200px); aspect-ratio: 9 / 16; margin-inline: auto; }
+    .detail > img:not(.short) { width: 100%; aspect-ratio: 16 / 9; }
+    .detail > img { object-fit: cover; border-radius: 12px; display: block; margin-bottom: 14px; background: #000; }
     .detail h3 { margin: 10px 0 4px; font-size: 19px; line-height: 1.4; overflow-wrap: anywhere; }
     .detail h4 { margin: 18px 0 6px; font-size: 15px; }
     .detail .card-meta { font-size: 14px; }
@@ -673,6 +678,7 @@
       .analysis td[data-label]::before { content: attr(data-label); display: block; font-size: 13px; color: var(--muted); }
       .v-cell { min-width: 0; gap: 12px; }
       .v-cell img { width: 44%; max-width: 260px; }
+      .v-cell img.short { width: 96px; margin-inline: 0; }
     }
   </style>
 </head>
@@ -1623,7 +1629,7 @@
             <tr data-id="${escapeHtml(v.id)}" tabindex="0" class="${v.id === selectedId ? "selected" : ""}">
               <td class="c-verdict"><span class="verdict ${a.verdict}">${VERDICT_LABEL[a.verdict]}</span></td>
               <td class="c-video"><div class="v-cell">
-                ${v.thumbnail ? `<img src="${escapeHtml(v.thumbnail)}" alt="" loading="lazy" />` : ""}
+                ${v.thumbnail ? `<img class="${isShortsItem(v) ? "short" : ""}" src="${escapeHtml(v.thumbnail)}" alt="" loading="lazy" />` : ""}
                 <div>
                   ${TOPIC_LABEL[v.topic] ? `<span class="topic-tag ${v.topic}">${TOPIC_LABEL[v.topic]}</span>` : ""}
                   <div class="v-title">${escapeHtml(v.title)}</div>
@@ -1666,7 +1672,7 @@
         ? `<h4>${title}</h4><ul>${list.map((t) => `<li>${escapeHtml(t)}</li>`).join("")}</ul>` : "";
       panel.innerHTML = `
         <button type="button" class="detail-close" data-close>닫기</button>
-        ${v.thumbnail ? `<img src="${escapeHtml(v.thumbnail)}" alt="" />` : ""}
+        ${v.thumbnail ? `<img class="${isShortsItem(v) ? "short" : ""}" src="${escapeHtml(v.thumbnail)}" alt="" />` : ""}
         <span class="verdict ${a.verdict}">${VERDICT_LABEL[a.verdict]}</span>
         <h3>${escapeHtml(v.title)}</h3>
         <div class="card-meta">${escapeHtml(v.channel)} · ${fmtAge(a)} 업로드</div>
