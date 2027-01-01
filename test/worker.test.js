@@ -278,6 +278,25 @@ test("같은 검색은 1시간 동안 저장된 결과를 쓴다", async () => {
   assert.deepEqual(ttl, [3600, 3600, 3600, 3600]);
 });
 
+test("새로 가져오기는 저장된 결과를 바꾸고, 새로고침은 검색어 기록을 늘리지 않는다", async () => {
+  const token = await login("g-user");
+  const get = async (path) => (await call(path, { token })).body;
+  await get("/api/search?q=a");
+  mock.timers.setTime(START + 60000);
+  assert.equal((await get("/api/search?q=a&refresh=cache")).searches, 0);
+  const fresh = await get("/api/search?q=a&refresh=fresh");
+  assert.deepEqual([fresh.searches, fresh.fetched_at], [2, START + 60000]);
+  const after = await get("/api/search?q=a&refresh=cache");
+  assert.deepEqual([after.searches, after.fetched_at], [0, START + 60000]);
+  assert.equal((await get("/api/library")).history[0].n, 1);
+
+  searchPages = [[{ id: "kr000000001" }]];
+  const trend = "/api/trends?region=KR&type=hot";
+  await get(trend);
+  assert.equal((await get(`${trend}&refresh=cache`)).searches, 0);
+  assert.equal((await get(`${trend}&refresh=fresh`)).searches, 3);
+});
+
 test("일부 검색이 실패한 결과는 저장하지 않는다", async () => {
   const token = await login("g-user");
   failMediumSearch = true;

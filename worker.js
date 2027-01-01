@@ -173,7 +173,9 @@ export default {
       // 한 번만 검색하면 쇼츠가 대부분을 차지하므로 4~20분 영상을 따로 한 번 더 찾습니다. (하루 100회 한도 중 2회)
       // 정렬과 개수는 아래에서 처리하므로, 검색어·기간·검색 방식이 같으면 저장된 결과를 다시 씁니다.
       const cacheKey = await searchCacheKey(q, days, params.order);
-      let found = await readCache(env, cacheKey);
+      // refresh=cache: 저장된 결과 다시 보기, refresh=fresh: 저장된 결과를 무시하고 새로 검색
+      const refresh = url.searchParams.get("refresh");
+      let found = refresh === "fresh" ? null : await readCache(env, cacheKey);
       let searches = 0;
       if (!found) {
         try {
@@ -205,7 +207,7 @@ export default {
       const videosSorted = enriched.filter((v) => !v.is_shorts).sort(sortFn).slice(0, perType);
 
       // 검색어 기록 저장 (실패해도 검색 결과에는 영향 없음)
-      if (env.ALLOWED_USERS_KV) {
+      if (env.ALLOWED_USERS_KV && !refresh) {
         ctx.waitUntil(
           recordSearch(env, userEmail, q).catch((err) => console.error("검색어 기록 실패", err))
         );
@@ -440,7 +442,7 @@ async function handleTrends(env, url, corsHeaders) {
   }
 
   const cacheKey = `trend:v3:${region}:${type}`;
-  const saved = await readCache(env, cacheKey);
+  const saved = url.searchParams.get("refresh") === "fresh" ? null : await readCache(env, cacheKey);
   if (saved) return jsonResponse({ ...saved, searches: 0 }, 200, corsHeaders);
 
   let result;
