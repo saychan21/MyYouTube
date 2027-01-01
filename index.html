@@ -269,6 +269,24 @@
       flex: 0 1 auto;
     }
 
+    /* 검색란: 어두운 화면에서 가장 먼저 눈에 띄도록 밝게 */
+    .search-panel { border-color: rgba(59, 130, 246, 0.55); }
+    .search-main { display: flex; gap: 12px; width: 100%; }
+    .search-main input {
+      height: 60px;
+      padding: 0 20px 0 54px;
+      font-size: 19px;
+      font-weight: 600;
+      color: #0f172a;
+      border: 3px solid var(--accent);
+      border-radius: 14px;
+      background: #fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' stroke='%232563eb' stroke-width='2.6' stroke-linecap='round' viewBox='0 0 24 24'%3E%3Ccircle cx='10.5' cy='10.5' r='6.5'/%3E%3Cpath d='m15.5 15.5 5 5'/%3E%3C/svg%3E") no-repeat 16px center / 26px;
+    }
+    .search-main input::placeholder { color: #64748b; font-weight: 400; }
+    .search-main input:focus { box-shadow: 0 0 0 4px rgba(59, 130, 246, 0.4); }
+    .search-main button.primary { height: 60px; min-width: 120px; font-size: 18px; border-radius: 14px; }
+    .search-options { display: flex; gap: 10px; flex-wrap: wrap; width: 100%; }
+
     input:focus, select:focus {
       border-color: var(--accent);
     }
@@ -307,13 +325,9 @@
     }
 
     @media (max-width: 640px) {
-      .search-panel select,
-      .search-panel button.primary {
-        flex: 1 1 calc(50% - 5px);
-      }
-      .search-panel button.primary {
-        flex: 1 1 100%;
-      }
+      .search-options select { flex: 1 1 calc(50% - 5px); }
+      .search-main { gap: 8px; }
+      .search-main button.primary { padding: 0 16px; min-width: 76px; }
     }
 
     /* Filter Tabs */
@@ -665,23 +679,13 @@
     </header>
 
     <section id="app-section" class="hidden">
-      <!-- Trends (검색어 없이 보기) -->
-      <div class="panel-card trend-panel">
-        <div class="mode-switch" role="group" aria-label="국내 해외 선택">
-          <button type="button" data-region="KR">국내</button>
-          <button type="button" data-region="US">해외</button>
-        </div>
-        <div class="trend-buttons">
-          <button type="button" class="trend-btn" data-trend="hot" title="최근 24시간 영상. 경제·재테크와 뉴스·이슈를 먼저 보여 줍니다">🔥 핫 트렌드</button>
-          <button type="button" class="trend-btn" data-trend="rising" title="최근 7일 영상을 시간당 조회수와 구독자 대비 조회수로">📈 급상승</button>
-          <button type="button" class="trend-btn" data-trend="chart" title="YouTube 공식 순위 (음악, 영화, 게임 위주)">🏆 인기 차트</button>
-        </div>
-        <span class="card-meta">검색어 없이 바로 봅니다. 결과는 약 1시간마다 새로 뽑습니다.</span>
-      </div>
-
       <!-- 1. Search Controls -->
       <div class="panel-card search-panel">
-        <input id="keyword" type="text" autocomplete="off" placeholder="검색 키워드 입력 후 Enter (예: 중학교 수학)" />
+        <div class="search-main">
+          <input id="keyword" type="text" autocomplete="off" aria-label="유튜브 검색어" placeholder="무엇을 찾을까요? (예: 중학교 수학)" />
+          <button class="primary" id="search-btn" type="button">검색</button>
+        </div>
+        <div class="search-options">
         <select id="days">
           <option value="7">최근 7일</option>
           <option value="30" selected>최근 30일</option>
@@ -701,11 +705,25 @@
           <option value="likes">좋아요순</option>
           <option value="subscribers">구독자순</option>
         </select>
-        <button class="primary" id="search-btn" type="button">검색</button>
+        </div>
       </div>
 
       <!-- Search History -->
       <div class="history-row hidden" id="history-row"></div>
+
+      <!-- Trends (검색어 없이 보기) -->
+      <div class="panel-card trend-panel">
+        <div class="mode-switch" role="group" aria-label="국내 해외 선택">
+          <button type="button" data-region="KR">국내</button>
+          <button type="button" data-region="US">해외</button>
+        </div>
+        <div class="trend-buttons">
+          <button type="button" class="trend-btn" data-trend="hot" title="최근 24시간 영상. 경제·재테크와 뉴스·이슈를 먼저 보여 줍니다">🔥 핫 트렌드</button>
+          <button type="button" class="trend-btn" data-trend="rising" title="최근 7일 영상을 시간당 조회수와 구독자 대비 조회수로">📈 급상승</button>
+          <button type="button" class="trend-btn" data-trend="chart" title="YouTube 공식 순위 (음악, 영화, 게임 위주)">🏆 인기 차트</button>
+        </div>
+        <span class="card-meta">검색어 없이 바로 봅니다. 결과는 약 1시간마다 새로 뽑습니다.</span>
+      </div>
 
       <!-- View Tabs -->
       <div class="toolbar">
@@ -858,6 +876,10 @@
       renderQuotaUI();
       renderResults();
       loadLibrary();
+      // PC에서는 바로 입력할 수 있게 커서를 둡니다. (휴대폰은 키보드가 화면을 가려서 제외)
+      if (window.matchMedia("(pointer: fine)").matches) {
+        document.getElementById("keyword").focus({ preventScroll: true });
+      }
 
       const adminCard = document.getElementById("admin-users-card");
       if (isAdmin || String(email || "").toLowerCase() === ADMIN_EMAIL) {
