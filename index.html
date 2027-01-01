@@ -558,6 +558,42 @@
       .trend-panel .mode-switch button, .trend-btn { flex: 1 1 auto; padding: 0 8px; }
     }
 
+    /* Page Navigation */
+    .page-nav { display: flex; border-bottom: 1px solid var(--border); margin: -8px 0 22px; }
+    .page-nav a { padding: 8px 18px 12px; border-bottom: 3px solid transparent; margin-bottom: -1px; color: var(--muted); font-size: 16px; font-weight: 600; text-decoration: none; }
+    .page-nav a:hover { color: var(--text); }
+    .page-nav a.active { color: var(--text); border-color: var(--accent); }
+
+    /* Recipes */
+    #page-recipes { word-break: keep-all; overflow-wrap: anywhere; }
+    .recipe-title { font-size: 22px; margin: 0 0 18px; }
+    .recipe-title small { font-size: 14px; font-weight: 400; color: var(--muted); margin-left: 8px; }
+    .recipe-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 18px; }
+    .recipe-photo { position: relative; display: flex; align-items: flex-end; justify-content: center; aspect-ratio: 4 / 3; overflow: hidden; border: 1px solid var(--border); border-radius: 16px; padding: 18px; text-align: center; text-decoration: none; background: linear-gradient(135deg, #b45309, #7c2d12); }
+    .recipe-photo img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+    .recipe-photo::after { content: ""; position: absolute; inset: 0; background: linear-gradient(transparent 40%, rgba(0, 0, 0, 0.82)); }
+    .recipe-photo > :not(img) { position: relative; z-index: 1; margin: 0; color: #fff; font-size: 24px; font-weight: 800; line-height: 1.3; text-shadow: 0 2px 8px rgba(0, 0, 0, 0.6); }
+    .recipe-back { display: inline-flex; align-items: center; height: 44px; padding: 0 16px; margin-bottom: 16px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; color: var(--text); font-weight: 600; text-decoration: none; }
+    .recipe-hero { width: min(100%, 640px); margin: 0 auto 24px; }
+    .recipe-hero > h2 { font-size: clamp(30px, 3vw, 46px); }
+    .recipe-info { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr) minmax(0, 1fr); gap: 18px; align-items: start; max-width: 1500px; margin: 0 auto; font-size: 17px; }
+    .recipe-box { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 20px 22px; }
+    .recipe-box h3 { margin: 0 0 12px; font-size: 20px; }
+    .recipe-box dl, .recipe-box ol, .recipe-box ul { margin: 0; }
+    .recipe-box dl div { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid var(--border); }
+    .recipe-box dt small { display: block; font-size: 14px; color: var(--muted); }
+    .recipe-box dd { margin: 0; font-weight: 700; text-align: right; }
+    .recipe-box ol { list-style: none; padding: 0; counter-reset: step; }
+    .recipe-box ol li { counter-increment: step; display: flex; gap: 14px; padding: 12px 0; border-top: 1px solid var(--border); }
+    .recipe-box ol li::before { content: counter(step); flex: none; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; background: var(--accent); color: #fff; font-size: 15px; font-weight: 700; }
+    .recipe-box.tip { background: rgba(249, 115, 22, 0.1); border-color: rgba(249, 115, 22, 0.35); }
+    .recipe-box.tip h3 { color: #fdba74; }
+    .recipe-box ul { padding-left: 20px; }
+    .recipe-box ul li { margin-bottom: 6px; }
+    @media (max-width: 980px) {
+      .recipe-info { grid-template-columns: minmax(0, 1fr); max-width: 640px; }
+    }
+
     .topic-tag { display: inline-block; font-size: 12px; font-weight: 700; margin-bottom: 3px; }
     .topic-tag.economy { color: #34d399; }
     .topic-tag.news { color: #93c5fd; }
@@ -665,6 +701,14 @@
     </header>
 
     <section id="app-section" class="hidden">
+      <nav class="page-nav" aria-label="화면 선택">
+        <a href="#" data-page="youtube">유튜브 검색</a>
+        <a href="#recipes" data-page="recipes">나만의 레시피</a>
+      </nav>
+
+      <div id="page-recipes" class="hidden"></div>
+
+      <div id="page-youtube">
       <!-- Trends (검색어 없이 보기) -->
       <div class="panel-card trend-panel">
         <div class="mode-switch" role="group" aria-label="국내 해외 선택">
@@ -802,6 +846,7 @@
         </div>
         <div class="user-chips" id="allowed-users-list"></div>
       </div>
+      </div>
     </section>
   </div>
 
@@ -890,6 +935,71 @@
       setLoggedOutUI("로그아웃되었습니다. 다시 로그인해 주세요.");
       renderSignInButton();
     });
+
+    /* Page Navigation & Recipes
+       주소: #recipes (목록), #recipes/<id> (상세). 내용은 recipes/recipes.json에 있습니다. */
+    let recipes = null;
+
+    async function showPage() {
+      const [page, id] = location.hash.slice(1).split("/");
+      const isRecipes = page === "recipes";
+      document.getElementById("page-youtube").classList.toggle("hidden", isRecipes);
+      document.getElementById("page-recipes").classList.toggle("hidden", !isRecipes);
+      document.querySelectorAll("[data-page]").forEach((a) => {
+        const on = (a.dataset.page === "recipes") === isRecipes;
+        a.classList.toggle("active", on);
+        if (on) a.setAttribute("aria-current", "page");
+        else a.removeAttribute("aria-current");
+      });
+      if (!isRecipes) return;
+
+      const box = document.getElementById("page-recipes");
+      if (!recipes) {
+        box.innerHTML = `<div class="empty-box">레시피를 불러오는 중...</div>`;
+        try {
+          const res = await fetch("recipes/recipes.json", { cache: "no-cache" });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          recipes = await res.json();
+        } catch (err) {
+          console.error("레시피 불러오기 실패", err);
+          box.innerHTML = `<div class="empty-box">레시피를 불러오지 못했습니다. 잠시 후 새로고침해 주세요.</div>`;
+          return;
+        }
+        return showPage(); // 불러오는 동안 다른 화면으로 옮겼을 수 있어 다시 확인
+      }
+      const recipe = recipes.find((r) => r.id === id);
+      box.innerHTML = recipe ? recipeDetail(recipe) : recipeList();
+      window.scrollTo(0, 0);
+    }
+
+    function recipePhoto(r) {
+      return r.photo ? `<img src="recipes/${escapeHtml(r.photo)}" alt="" />` : "";
+    }
+
+    function recipeList() {
+      return `
+        <h2 class="recipe-title">나만의 레시피<small>${recipes.length}개</small></h2>
+        <div class="recipe-grid">${recipes.map((r) => `
+          <a class="recipe-photo" href="#recipes/${escapeHtml(r.id)}">${recipePhoto(r)}<span>${escapeHtml(r.name)}</span></a>`).join("")}
+        </div>`;
+    }
+
+    function recipeDetail(r) {
+      const items = (list) => list.map((t) => `<li><span>${escapeHtml(t)}</span></li>`).join("");
+      const box = (title, body, cls = "") => `<section class="recipe-box ${cls}"><h3>${title}</h3>${body}</section>`;
+      return `
+        <a class="recipe-back" href="#recipes">← 레시피 목록</a>
+        <div class="recipe-photo recipe-hero">${recipePhoto(r)}<h2>${escapeHtml(r.name)}</h2></div>
+        <div class="recipe-info">
+          ${box("조리 재료", `<dl>${r.ingredients.map((i) => `
+            <div><dt>${escapeHtml(i.name)}${i.note ? `<small>${escapeHtml(i.note)}</small>` : ""}</dt><dd>${escapeHtml(i.amount)}</dd></div>`).join("")}</dl>`)}
+          ${box("조리 방법", `<ol>${items(r.steps)}</ol>`)}
+          ${box("조리 팁", `<ul>${items(r.tips)}</ul>`, "tip")}
+        </div>`;
+    }
+
+    window.addEventListener("hashchange", showPage);
+    showPage();
 
     /* Admin User Management Functions */
     async function loadAllowedUsers() {
