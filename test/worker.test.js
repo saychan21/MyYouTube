@@ -305,27 +305,47 @@ test("일부 검색이 실패한 결과는 저장하지 않는다", async () => 
   assert.equal((await call("/api/search?q=a", { token })).body.searches, 2);
 });
 
-test("추천순은 댓글이 거의 없는 영상과 AI 음악을 뒤로 보낸다", async () => {
+test("추천순은 댓글이 거의 없는 영상을 뒤로 보낸다", async () => {
   const token = await login("g-user");
-  const music = { categoryId: "10", views: 900000 };
   searchPages = [[
-    { id: "aimusic0001", title: "새벽 감성", description: "Made with Suno", ...music },
-    { id: "aimusic0002", title: "[AI 커버] 봄날", views: 900000 },
     { id: "nocomment01", views: 500000, comments: 3 },
     { id: "closed00001", views: 5000, comments: null },
-    { id: "realmusic01", title: "신곡 MV", ...music },
-    { id: "tutorial001", title: "Suno로 AI 음악 만드는 방법", views: 90000 },
+    { id: "realmusic01", title: "신곡 MV", categoryId: "10", views: 900000 },
   ]];
-  const { body } = await call("/api/search?q=a&sortBy=recommended", { token });
-  const ids = body.videos.map((v) => v.id);
-  assert.deepEqual(new Set(ids.slice(0, 3)), new Set(["realmusic01", "tutorial001", "closed00001"]));
-  assert.equal(ids[3], "nocomment01");
-  assert.deepEqual(body.videos.filter((v) => v.ai_music).map((v) => v.id).sort(), ["aimusic0001", "aimusic0002"]);
-  assert.deepEqual(new Set(ids.slice(4)), new Set(["aimusic0001", "aimusic0002"]));
-  assert.equal(body.videos.find((v) => v.id === "closed00001").comments, null);
+  const { videos } = (await call("/api/search?q=a&sortBy=recommended", { token })).body;
+  assert.equal(videos[2].id, "nocomment01");
+  assert.equal(videos.find((v) => v.id === "closed00001").comments, null);
+});
 
-  const rising = (await call("/api/trends?region=KR&type=rising", { token })).body.videos;
-  assert.ok(rising.slice(-2).every((v) => v.ai_music));
+test("AI 음악은 정렬과 상관없이 모든 결과에서 뺀다", async () => {
+  const token = await login("g-user");
+  const music = { categoryId: "10" };
+  const ai = [
+    { title: "새벽 감성", description: "Made with Suno", ...music },
+    { title: "잔잔한 노래", channelTitle: "AI 감성", ...music },
+    { title: "Love how to", tags: ["ai"], description: "#aimusic", ...music },
+    { title: "밤편지 리뷰 버전", tags: ["sunoai"], ...music },
+    { title: "이별 노래", description: "이 곡은 AI를 활용하여 제작되었습니다", ...music },
+    { title: "[AI 커버] 봄날" },
+    { title: "카페 플레이리스트 1시간", description: "음원은 AI로 제작했습니다" },
+    { title: "인공지능이 부른 트로트" },
+  ].map((v, i) => ({ id: `aimusic${String(i).padStart(4, "0")}`, ...v }));
+  const keep = [
+    { title: "신곡 MV", description: "Composed by Kim. Said again, maintain.", ...music },
+    { title: "에메 Aimer - Brave Shine", channelTitle: "Aimer", tags: ["aiko"], ...music },
+    { title: "AI Agent 완전 정복", description: "Suno 등 여러 도구 소개" },
+    { title: "AI가 바꾸는 경제" },
+    { title: "Suno로 AI 음악 만드는 방법" },
+  ].map((v, i) => ({ id: `keepvid${String(i).padStart(4, "0")}`, ...v }));
+  searchPages = [[...ai, ...keep]];
+  const expected = keep.map((v) => v.id).sort();
+  for (const path of [
+    ...["recommended", "date", "views", "likes", "subscribers"].map((s) => `/api/search?q=a&sortBy=${s}`),
+    "/api/trends?region=KR&type=hot",
+    "/api/trends?region=KR&type=rising",
+  ]) {
+    assert.deepEqual((await call(path, { token })).body.videos.map((v) => v.id).sort(), expected, path);
+  }
 });
 
 test("3분 이하 세로 영상은 쇼츠, 가로 영상은 일반으로 나눈다", async () => {
@@ -389,7 +409,7 @@ test("핫 트렌드는 경제와 뉴스를 번갈아 먼저 보여 준다", asyn
   ]);
 
   // 한 가지 검색이 실패해도 나머지는 보여 줍니다.
-  env.ALLOWED_USERS_KV.data.delete("trend:v3:KR:hot");
+  env.ALLOWED_USERS_KV.data.delete("trend:v4:KR:hot");
   searchPages = { byTopic: { economy: null, news, all } };
   const partial = (await call("/api/trends?region=KR&type=hot", { token })).body;
   assert.equal(partial.searches, 2);

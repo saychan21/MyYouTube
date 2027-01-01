@@ -194,7 +194,7 @@ export default {
       // 조건별 정렬
       const now = Date.now();
       const sortFn = (a, b) => {
-        if (sortBy === "recommended") return byRecommend((v) => recommendScore(v, now))(a, b);
+        if (sortBy === "recommended") return recommendScore(b, now) - recommendScore(a, now);
         if (sortBy === "views") return b.views - a.views;
         if (sortBy === "likes") return b.likes - a.likes;
         if (sortBy === "subscribers") return b.subscribers - a.subscribers;
@@ -255,7 +255,7 @@ async function writeCache(env, key, data) {
 async function searchCacheKey(q, days, order) {
   const text = JSON.stringify([q.replace(/\s+/g, " ").toLowerCase(), days, order]);
   const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-  return `search:v2:${toBase64Url(new Uint8Array(hash))}`;
+  return `search:v3:${toBase64Url(new Uint8Array(hash))}`;
 }
 
 /* YouTube 호출 공통 */
@@ -322,28 +322,40 @@ function isShortsVideo(item) {
   return sec <= 60 || (sec <= 180 && width > 0 && height > width);
 }
 
-/* AI 음악 구분: API가 AI 제작 여부를 알려 주지 않아 글로 판단합니다.
-   음악 분야는 제목·채널명·설명·태그를, 다른 분야는 제목만 봅니다. 만드는 법을 알려 주는 영상은 제외합니다. */
+/* AI 음악 구분: API가 AI 제작 여부를 알려 주지 않아 글로 판단하고, 찾은 영상은 모든 결과에서 뺍니다.
+   - 음악 분야: 제목·채널명·태그에 AI가 있거나, 설명에 AI로 만들었다는 말이 있으면 AI 음악
+   - 다른 분야: 제목이 AI 음악이라고 하거나, 음악 영상 같은 제목인데 설명 등에 AI로 만들었다는 말이 있으면 AI 음악
+     (만드는 법을 알려 주는 강의 영상은 음악이 아니므로 남깁니다.) */
 const MUSIC_CATEGORY = "10";
-const AI_MUSIC_WORDS =
-  /\b(suno|udio)\b|\bAI[\s-]*(generated|music|songs?|covers?|vocals?|singer|playlist|음악|뮤직|노래|커버|가수|보컬|작곡|플레이리스트|플리)|(generated|made|created|composed)\s+(by|with|using)\s+AI\b|\bAI\s*(로|가|를\s*(활용|이용|사용)해)\s*(만든|만들|제작|작곡|생성|부른)|인공지능\s*(음악|노래|작곡|가수|커버)/i;
+const AI_WORD = /(?<![A-Za-z])(AI|A\.I\.?)(?![A-Za-z])|#ai(?![a-z])|인공지능|에이아이/;
+const AI_MUSIC_WORDS = new RegExp(
+  [
+    String.raw`(?<![a-z])(suno|udio)(\s*ai)?(?![a-z])|수노\s*(AI|로\s)`,
+    String.raw`(?<![a-z])AI[\s\-_]*(generated|assisted|music|songs?|covers?|vocals?|voice|singer|artist|band|playlist|pop|음악|뮤직|노래|음원|커버|가수|보컬|목소리|작곡|작사|플레이리스트|플리|밴드|트로트|발라드)`,
+    String.raw`(generated|made|created|composed|produced|sung)\s+(entirely\s+)?(by|with|using)\s+(the\s+help\s+of\s+)?(an?\s+)?AI(?![a-z])`,
+    String.raw`(?<![a-z])AI\s*(기술|도구|툴|프로그램)?\s*(로|으로|가|를|을)\s*(직접\s*)?((활용|이용|사용)(해서|해|하여|한)\s*)?(만든|만들|제작|작곡|생성|부른|창작)`,
+    String.raw`인공지능(이|으로)?\s*(음악|노래|작곡|가수|커버|만든|부른|제작)`,
+  ].join("|"),
+  "i"
+);
+const MUSIC_TITLE_WORDS =
+  /음악|노래|뮤직|플레이리스트|플리|커버|발라드|트로트|재즈|피아노|브금|(?<![a-z])(playlist|music|songs?|cover|bgm|lo-?fi|jazz|piano|mv|m\/v|lyrics?)(?![a-z])/i;
 const TUTORIAL_WORDS = /만드는|만들기|만드세요|방법|사용법|하는\s*법|강의|강좌|수익|리뷰|비교|how to|tutorial|guide|review/i;
 
 function isAiMusic(snippet) {
   const title = snippet.title || "";
+  const names = [title, snippet.channelTitle, ...(snippet.tags || [])].join("\n");
+  const all = `${names}\n${snippet.description || ""}`;
+  if (snippet.categoryId === MUSIC_CATEGORY) return AI_WORD.test(names) || AI_MUSIC_WORDS.test(all);
   if (TUTORIAL_WORDS.test(title)) return false;
-  if (snippet.categoryId !== MUSIC_CATEGORY) return AI_MUSIC_WORDS.test(title);
-  return AI_MUSIC_WORDS.test([title, snippet.channelTitle, snippet.description, ...(snippet.tags || [])].join("\n"));
+  return AI_MUSIC_WORDS.test(title) || (MUSIC_TITLE_WORDS.test(title) && AI_MUSIC_WORDS.test(all));
 }
-
-// 추천 성격의 목록에서는 AI 음악을 맨 뒤로 보냅니다.
-const byRecommend = (score) => (a, b) => Number(a.ai_music) - Number(b.ai_music) || score(b) - score(a);
 
 async function fetchVideos(env, params) {
   const data = await youtubeGet(
     youtubeUrl(env, "videos", { part: "snippet,statistics,contentDetails,player", ...PLAYER_SIZE, ...params })
   );
-  return (data.items || []).map((item) => {
+  return (data.items || []).filter((item) => !isAiMusic(item.snippet || {})).map((item) => {
     const snippet = item.snippet || {};
     const stats = item.statistics || {};
     const durationIso = item.contentDetails?.duration || "";
@@ -361,7 +373,6 @@ async function fetchVideos(env, params) {
       views: Number(stats.viewCount || 0),
       likes: Number(stats.likeCount || 0),
       comments: stats.commentCount === undefined ? null : Number(stats.commentCount), // null이면 댓글 사용 중지
-      ai_music: isAiMusic(snippet),
       subscribers: 0,
       duration: durationIso,
       duration_sec: durationSec,
@@ -369,7 +380,8 @@ async function fetchVideos(env, params) {
       url: isShorts
         ? `https://www.youtube.com/shorts/${item.id}`
         : `https://www.youtube.com/watch?v=${item.id}`,
-      thumbnail: snippet.thumbnails?.medium?.url || snippet.thumbnails?.default?.url || "",
+      // 쇼츠는 가운데 세로 부분만 잘라 보여 주므로 큰 그림을 씁니다.
+      thumbnail: (isShorts && snippet.thumbnails?.maxres?.url) || snippet.thumbnails?.medium?.url || snippet.thumbnails?.default?.url || "",
     };
   });
 }
@@ -441,7 +453,7 @@ async function handleTrends(env, url, corsHeaders) {
     return jsonResponse({ error: "서버에 YT_API_KEY가 설정되지 않았습니다." }, 500, corsHeaders);
   }
 
-  const cacheKey = `trend:v3:${region}:${type}`;
+  const cacheKey = `trend:v4:${region}:${type}`;
   const saved = url.searchParams.get("refresh") === "fresh" ? null : await readCache(env, cacheKey);
   if (saved) return jsonResponse({ ...saved, searches: 0 }, 200, corsHeaders);
 
@@ -486,7 +498,6 @@ const ECONOMY_WORDS =
 const ENGLISH_NEWS_COUNTRIES = ["US", "GB", "CA", "AU"];
 
 function trendTopic(v, region) {
-  if (v.ai_music) return "";
   if (region === "US" && !ENGLISH_NEWS_COUNTRIES.includes(v.country)) return "";
   if (ECONOMY_WORDS.test(v.title)) return "economy";
   return v.category === NEWS_CATEGORY ? "news" : "";
@@ -502,7 +513,7 @@ async function fetchHot(env, region) {
   const videos = (await fetchVideosByIds(env, videoIdsOf(pages)))
     .filter((v) => isKoreanVideo(v) === (region === "KR"))
     .map((v) => ({ ...v, topic: trendTopic(v, region) }))
-    .sort(byRecommend((v) => v.views));
+    .sort((a, b) => b.views - a.views);
 
   // 경제 영상이 조회수가 큰 뉴스에 밀리지 않도록 번갈아 놓습니다.
   const pick = (topic) => videos.filter((v) => v.topic === topic).slice(0, TOPIC_MAX_ITEMS);
@@ -540,7 +551,7 @@ async function fetchRising(env, region) {
     }
   } while (pageToken && found.size < TREND_ENOUGH && searches < TREND_MAX_PAGES);
 
-  return { videos: [...found.values()].sort(byRecommend((v) => risingScore(v, now))), searches };
+  return { videos: [...found.values()].sort((a, b) => risingScore(b, now) - risingScore(a, now)), searches };
 }
 
 function parseEnvEmails(env) {
