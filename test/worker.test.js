@@ -89,7 +89,7 @@ async function fakeFetch(input) {
         })),
       });
     case "/youtube/v3/channels":
-      return json({ items: ids.map((id) => ({ id, statistics: { subscriberCount: "500" } })) });
+      return json({ items: ids.map((id) => ({ id, snippet: { description: id === channelId(7) ? "AI로 만든 노래를 올립니다" : "" }, statistics: { subscriberCount: "500" } })) });
     case "/youtube/v3/playlistItems": {
       const tail = url.searchParams.get("playlistId").slice(-3);
       return json({
@@ -329,13 +329,25 @@ test("AI 음악은 정렬과 상관없이 모든 결과에서 뺀다", async () 
     { title: "[AI 커버] 봄날" },
     { title: "카페 플레이리스트 1시간", description: "음원은 AI로 제작했습니다" },
     { title: "인공지능이 부른 트로트" },
+    // 실제 "화사" 검색에 나온 것 (분야가 음악이 아니고 제목에 AI가 없음)
+    { title: "💔 김건모 (Kim Gun-mo) × 화사 (HWASA) – 그날로 돌아갈 수 있다면…", channelTitle: "K-Star AI Music" },
+    { title: "🌸💔 김건모 (Kim Gun-mo) × 화사 (Hwasa) – 「매년 벚꽃 아래서」", channelTitle: "K-AI 감성뮤직" },
+    { title: "정국 (Jungkook) × 화사 (Hwasa) 😭💔", channelTitle: "AI SEOUL MELODY" },
+    { title: "김건모 × 화사 – 마지막까지 사랑했는데", channelTitle: "K-AI Harmony" },
+    { title: "화사(HWASA) – 나쁜 취향 | AI FANMADE", channelTitle: "멜룸" },
+    { title: "김건모 × 화사 감성 듀엣!", channelTitle: "한류스타 뮤직" }, // 같은 AI 듀엣이 여러 개
+    { title: "그리운 밤의 노래", channelTitle: "달빛", channelId: channelId(7) }, // 채널 소개에만 AI
   ].map((v, i) => ({ id: `aimusic${String(i).padStart(4, "0")}`, ...v }));
   const keep = [
     { title: "신곡 MV", description: "Composed by Kim. Said again, maintain.", ...music },
     { title: "에메 Aimer - Brave Shine", channelTitle: "Aimer", tags: ["aiko"], ...music },
     { title: "AI Agent 완전 정복", description: "Suno 등 여러 도구 소개" },
     { title: "AI가 바꾸는 경제" },
+    { title: "겨울 재즈 피아노 (NO AI)", description: "AI를 사용하지 않은 연주", ...music },
     { title: "Suno로 AI 음악 만드는 방법" },
+    { title: "화사 30분 공연에 4억?", channelTitle: "MBN News" },
+    { title: "이서진×화사, Good Goodbye 무대", channelTitle: "SBS Entertainment" },
+    { title: "달빛 채널 소식", channelId: channelId(7) },
   ].map((v, i) => ({ id: `keepvid${String(i).padStart(4, "0")}`, ...v }));
   searchPages = [[...ai, ...keep]];
   const expected = keep.map((v) => v.id).sort();
@@ -344,7 +356,9 @@ test("AI 음악은 정렬과 상관없이 모든 결과에서 뺀다", async () 
     "/api/trends?region=KR&type=hot",
     "/api/trends?region=KR&type=rising",
   ]) {
-    assert.deepEqual((await call(path, { token })).body.videos.map((v) => v.id).sort(), expected, path);
+    const { videos } = (await call(path, { token })).body;
+    assert.deepEqual(videos.map((v) => v.id).sort(), expected, path);
+    assert.ok(videos.every((v) => !("musical" in v) && !("aiChannel" in v)));
   }
 });
 
@@ -409,7 +423,7 @@ test("핫 트렌드는 경제와 뉴스를 번갈아 먼저 보여 준다", asyn
   ]);
 
   // 한 가지 검색이 실패해도 나머지는 보여 줍니다.
-  env.ALLOWED_USERS_KV.data.delete("trend:v4:KR:hot");
+  env.ALLOWED_USERS_KV.data.delete("trend:v5:KR:hot");
   searchPages = { byTopic: { economy: null, news, all } };
   const partial = (await call("/api/trends?region=KR&type=hot", { token })).body;
   assert.equal(partial.searches, 2);

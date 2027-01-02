@@ -255,7 +255,7 @@ async function writeCache(env, key, data) {
 async function searchCacheKey(q, days, order) {
   const text = JSON.stringify([q.replace(/\s+/g, " ").toLowerCase(), days, order]);
   const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-  return `search:v3:${toBase64Url(new Uint8Array(hash))}`;
+  return `search:v4:${toBase64Url(new Uint8Array(hash))}`;
 }
 
 /* YouTube 호출 공통 */
@@ -306,7 +306,7 @@ async function fetchVideosByIds(env, ids) {
   const lists = await Promise.all(
     batches.map(async (batch) => addChannelInfo(env, await fetchVideos(env, { id: batch.join(",") })))
   );
-  return lists.flat();
+  return dropAiMusic(lists.flat());
 }
 
 /* 쇼츠 구분: API에 쇼츠 여부가 없어 길이와 화면 비율로 판단합니다.
@@ -323,9 +323,8 @@ function isShortsVideo(item) {
 }
 
 /* AI 음악 구분: API가 AI 제작 여부를 알려 주지 않아 글로 판단하고, 찾은 영상은 모든 결과에서 뺍니다.
-   - 음악 분야: 제목·채널명·태그에 AI가 있거나, 설명에 AI로 만들었다는 말이 있으면 AI 음악
-   - 다른 분야: 제목이 AI 음악이라고 하거나, 음악 영상 같은 제목인데 설명 등에 AI로 만들었다는 말이 있으면 AI 음악
-     (만드는 법을 알려 주는 강의 영상은 음악이 아니므로 남깁니다.) */
+   올린 사람이 분야를 음악으로 고르지 않는 일이 많아 채널 이름을 가장 중요하게 봅니다. (예: AI SEOUL MELODY)
+   만드는 법을 알려 주는 강의 영상은 음악이 아니므로 남깁니다. */
 const MUSIC_CATEGORY = "10";
 const AI_WORD = /(?<![A-Za-z])(AI|A\.I\.?)(?![A-Za-z])|#ai(?![a-z])|인공지능|에이아이/;
 const AI_MUSIC_WORDS = new RegExp(
@@ -340,22 +339,58 @@ const AI_MUSIC_WORDS = new RegExp(
 );
 const MUSIC_TITLE_WORDS =
   /음악|노래|뮤직|플레이리스트|플리|커버|발라드|트로트|재즈|피아노|브금|(?<![a-z])(playlist|music|songs?|cover|bgm|lo-?fi|jazz|piano|mv|m\/v|lyrics?)(?![a-z])/i;
+// "AI FANMADE", "Male Version | AI"처럼 AI와 함께 있으면 음악인 제목
+const PERFORMANCE_WORDS = /커버|듀엣|버전|가사|(?<![a-z])(cover|duet|remix|fan\s*made|ver|version|feat|mv|m\/v|lyrics?)(?![a-z])/i;
+const MUSIC_CHANNEL_WORDS =
+  /음악|뮤직|노래|멜로디|감성|발라드|트로트|가요|보컬|커버|사운드|하모니|플레이리스트|플리|(music|melod(y|ies)|harmony|songs?|sounds?|vocals?|covers?|ballads?|tunes?|records|beats|playlist|lo-?fi)(?![a-z])/i;
 const TUTORIAL_WORDS = /만드는|만들기|만드세요|방법|사용법|하는\s*법|강의|강좌|수익|리뷰|비교|how to|tutorial|guide|review/i;
 
+// "NO AI", "AI 아님"처럼 AI가 아니라고 밝힌 말은 지우고 판단합니다.
+const NOT_AI = /(?<![a-z])(no|not|non|without)[\s-]*(an?\s+)?AI(?![a-z])|AI\s*(가|는|를)?\s*(아님|아닙니다|아닌|없이|미사용|사용하지\s*않)/gi;
+
 function isAiMusic(snippet) {
-  const title = snippet.title || "";
-  const names = [title, snippet.channelTitle, ...(snippet.tags || [])].join("\n");
-  const all = `${names}\n${snippet.description || ""}`;
+  const clean = (s) => String(s || "").replace(NOT_AI, " ");
+  const title = clean(snippet.title);
+  const channel = clean(snippet.channelTitle);
+  const musicChannel = MUSIC_CHANNEL_WORDS.test(channel);
+  if (AI_WORD.test(channel) && musicChannel) return true;
+
+  const names = [title, channel, ...(snippet.tags || []).map(clean)].join("\n");
+  const all = `${names}\n${clean(snippet.description)}`;
   if (snippet.categoryId === MUSIC_CATEGORY) return AI_WORD.test(names) || AI_MUSIC_WORDS.test(all);
   if (TUTORIAL_WORDS.test(title)) return false;
-  return AI_MUSIC_WORDS.test(title) || (MUSIC_TITLE_WORDS.test(title) && AI_MUSIC_WORDS.test(all));
+  if (AI_MUSIC_WORDS.test(title) || (AI_WORD.test(title) && PERFORMANCE_WORDS.test(title))) return true;
+  if (musicChannel && AI_WORD.test(names)) return true;
+  return isMusical(snippet) && AI_MUSIC_WORDS.test(all);
+}
+
+function isMusical({ categoryId, title, channelTitle }) {
+  return categoryId === MUSIC_CATEGORY || MUSIC_TITLE_WORDS.test(title) || PERFORMANCE_WORDS.test(title) || MUSIC_CHANNEL_WORDS.test(channelTitle);
+}
+
+// "김건모 (Kim Gun-mo) × 화사" → "김건모|화사"
+function duetOf(title) {
+  const m = title.replace(/\([^)]*\)/g, " ").match(/([\p{L}\d.-]+)\s*[×✕&+]\s*([\p{L}\d.-]+)/u);
+  return m ? [m[1], m[2]].map((s) => s.toLowerCase()).sort().join("|") : "";
+}
+
+// AI 음악을 뺍니다. 같은 두 가수의 AI 듀엣이 여러 개 있으면, 작은 채널이 올린 같은 듀엣도 AI로 봅니다.
+function dropAiMusic(videos) {
+  const duets = {};
+  for (const v of videos) {
+    const duet = v.ai_music && duetOf(v.title);
+    if (duet) duets[duet] = (duets[duet] || 0) + 1;
+  }
+  return videos
+    .filter((v) => !v.ai_music && !(v.subscribers < 100000 && duets[duetOf(v.title)] >= 2))
+    .map(({ ai_music, musical, ...v }) => v);
 }
 
 async function fetchVideos(env, params) {
   const data = await youtubeGet(
     youtubeUrl(env, "videos", { part: "snippet,statistics,contentDetails,player", ...PLAYER_SIZE, ...params })
   );
-  return (data.items || []).filter((item) => !isAiMusic(item.snippet || {})).map((item) => {
+  return (data.items || []).map((item) => {
     const snippet = item.snippet || {};
     const stats = item.statistics || {};
     const durationIso = item.contentDetails?.duration || "";
@@ -373,6 +408,8 @@ async function fetchVideos(env, params) {
       views: Number(stats.viewCount || 0),
       likes: Number(stats.likeCount || 0),
       comments: stats.commentCount === undefined ? null : Number(stats.commentCount), // null이면 댓글 사용 중지
+      ai_music: isAiMusic(snippet),
+      musical: isMusical({ title: "", channelTitle: "", ...snippet }),
       subscribers: 0,
       duration: durationIso,
       duration_sec: durationSec,
@@ -397,13 +434,18 @@ async function addChannelInfo(env, videos) {
         info.set(ch.id, {
           subscribers: Number(ch.statistics?.subscriberCount || 0),
           country: ch.snippet?.country || "",
+          aiChannel: AI_MUSIC_WORDS.test(`${ch.snippet?.title}\n${ch.snippet?.description}`),
         });
       }
     } catch (err) {
       console.error("채널 정보 조회 실패", String(err));
     }
   }
-  return videos.map((v) => ({ ...v, subscribers: 0, country: "", ...info.get(v.channelId) }));
+  return videos.map((v) => {
+    const { aiChannel, ...rest } = info.get(v.channelId) || {};
+    // 채널 소개에 AI 음악을 만든다고 적은 채널의 음악 영상
+    return { ...v, subscribers: 0, country: "", ...rest, ai_music: v.ai_music || Boolean(aiChannel && v.musical) };
+  });
 }
 
 /* 핫 트렌드 / 급상승 / 인기 차트
@@ -453,7 +495,7 @@ async function handleTrends(env, url, corsHeaders) {
     return jsonResponse({ error: "서버에 YT_API_KEY가 설정되지 않았습니다." }, 500, corsHeaders);
   }
 
-  const cacheKey = `trend:v4:${region}:${type}`;
+  const cacheKey = `trend:v5:${region}:${type}`;
   const saved = url.searchParams.get("refresh") === "fresh" ? null : await readCache(env, cacheKey);
   if (saved) return jsonResponse({ ...saved, searches: 0 }, 200, corsHeaders);
 
@@ -471,7 +513,7 @@ async function handleTrends(env, url, corsHeaders) {
 
 async function fetchChart(env, region) {
   const videos = await fetchVideos(env, { chart: "mostPopular", regionCode: region, maxResults: "50" });
-  return { videos: await addChannelInfo(env, videos), searches: 0 };
+  return { videos: dropAiMusic(await addChannelInfo(env, videos)), searches: 0 };
 }
 
 function trendSearchParams(region, hours) {
@@ -542,7 +584,7 @@ async function fetchRising(env, region) {
       pageToken = page.nextPageToken || "";
       const ids = [...new Set((page.items || []).map((i) => i?.id?.videoId).filter(Boolean))].filter((id) => !found.has(id));
       if (!ids.length) break;
-      const videos = await addChannelInfo(env, await fetchVideos(env, { id: ids.join(",") }));
+      const videos = dropAiMusic(await addChannelInfo(env, await fetchVideos(env, { id: ids.join(",") })));
       for (const v of videos) if (isKoreanVideo(v) === (region === "KR")) found.set(v.id, v);
     } catch (err) {
       if (!found.size) throw err;
