@@ -131,7 +131,7 @@ export default {
       return handleChannelBaseline(env, url, corsHeaders);
     }
 
-    // 검색어 없이 보는 핫 트렌드 / 급상승 / 인기 차트
+    // 검색어 없이 보는 핫 이슈 / 급상승 / 인기 차트
     if (url.pathname === "/api/trends") {
       return handleTrends(env, url, corsHeaders);
     }
@@ -454,7 +454,7 @@ async function addChannelInfo(env, videos) {
   });
 }
 
-/* 핫 트렌드 / 급상승 / 인기 차트
+/* 핫 이슈 / 급상승 / 인기 차트
    YouTube의 mostPopular 차트는 음악·영화·게임 위주라서, 앞의 두 가지는 최근 영상을 검색해 직접 고릅니다. */
 const TREND_MAX_PAGES = 3; // 한 번 새로 뽑을 때 쓰는 최대 검색 횟수
 const TREND_ENOUGH = 20;
@@ -501,7 +501,7 @@ async function handleTrends(env, url, corsHeaders) {
     return jsonResponse({ error: "서버에 YT_API_KEY가 설정되지 않았습니다." }, 500, corsHeaders);
   }
 
-  const cacheKey = `trend:v5:${region}:${type}`;
+  const cacheKey = `trend:v6:${region}:${type}`;
   const saved = url.searchParams.get("refresh") === "fresh" ? null : await readCache(env, cacheKey);
   if (saved) return jsonResponse({ ...saved, searches: 0 }, 200, corsHeaders);
 
@@ -534,44 +534,74 @@ function trendSearchParams(region, hours) {
   };
 }
 
-/* 핫 트렌드: 경제·재테크와 뉴스·이슈를 따로 찾아 먼저 보여 주고, 나머지 분야를 뒤에 붙입니다. */
+/* 핫 이슈: 경제·금융, 전쟁·분쟁, 뉴스만 보여 줍니다. 게임·예능·음악은 뺍니다.
+   누적 조회수가 아니라 퍼지는 속도와, 여러 채널이 함께 다루는지로 순위를 정합니다. */
 const NEWS_CATEGORY = "25"; // YouTube의 "뉴스/정치"
-const TOPIC_MAX_ITEMS = 20;
+const ISSUE_CATEGORIES = [NEWS_CATEGORY, "22", "27", "28"]; // 뉴스, 인물/블로그, 교육, 과학기술
 const ECONOMY_QUERY = {
   KR: "경제|재테크|주식|증시|금리|환율|부동산|투자",
   US: "economy|stock market|investing|inflation|interest rates|federal reserve",
 };
+const ISSUE_ECONOMY_QUERY = {
+  KR: "경제|증시|금리|환율|유가|물가|부동산|관세",
+  US: "economy|stock market|oil prices|inflation|interest rates|tariffs",
+};
+const WORLD_QUERY = {
+  KR: "전쟁|공습|미사일|분쟁|휴전|침공|북한|중동",
+  US: "war|airstrike|missile|ceasefire|invasion|conflict|sanctions",
+};
 const ECONOMY_WORDS =
-  /경제|재테크|주식|증시|주가|코스피|코스닥|나스닥|금리|환율|부동산|집값|청약|투자|물가|인플레|연준|비트코인|가상화폐|암호화폐|ETF|배당|연금|관세|\b(econom(y|ic|ics)|stocks?|stock market|invest(ing|ors?|ment)|inflation|recession|interest rates?|federal reserve|nasdaq|wall street|bitcoin|crypto|tariffs?|housing market)\b/i;
+  /경제|재테크|주식|증시|주가|코스피|코스닥|나스닥|금리|환율|부동산|집값|청약|투자|물가|인플레|연준|비트코인|가상화폐|암호화폐|ETF|배당|연금|관세|유가|원유|국채|금값|수출|경기침체|한국은행|블랙먼데이|\b(econom(y|ic|ics)|stocks?|stock market|invest(ing|ors?|ment)|inflation|recession|interest rates?|federal reserve|nasdaq|wall street|bitcoin|crypto|tariffs?|housing market|oil prices?|crude|opec)\b/i;
+const WORLD_WORDS =
+  /전쟁|공습|미사일|폭격|분쟁|휴전|종전|침공|교전|참전|파병|핵실험|핵무기|핵잠수함|무력|군사|미군|북한|김정은|이란|이스라엘|하마스|헤즈볼라|우크라|푸틴|중동|나토|제재|정상회담|대만해협|\b(wars?|air ?strikes?|strikes?|missiles?|bomb(s|ed|ing)?|ceasefire|invasion|conflict|troops|military|nuclear|sanctions?|iran|israel|gaza|hamas|hezbollah|ukraine|putin|nato|north korea|middle east)\b/i;
 const ENGLISH_NEWS_COUNTRIES = ["US", "GB", "CA", "AU"];
 
+// 이슈가 아니면 빈 문자열. 유가와 공습이 함께 나오면 전쟁·분쟁으로 봅니다.
 function trendTopic(v, region) {
   if (region === "US" && !ENGLISH_NEWS_COUNTRIES.includes(v.country)) return "";
+  if (!ISSUE_CATEGORIES.includes(v.category)) return "";
+  if (WORLD_WORDS.test(v.title)) return "world";
   if (ECONOMY_WORDS.test(v.title)) return "economy";
   return v.category === NEWS_CATEGORY ? "news" : "";
+}
+
+// 큰 이슈부터 놓되, 같은 이슈만 줄줄이 나오지 않도록 이미 나온 이슈와 분야는 조금씩 뒤로 미룹니다.
+function orderIssues(videos, now) {
+  const keywords = rankKeywords(videos).filter((k) => k.channels >= 3);
+  const list = videos.map((v) => {
+    const title = keywordKey(v.title);
+    const issue = keywords.find((k) => title.includes(keywordKey(k.word))); // 가장 많은 채널이 다룬 말
+    const score = Math.log10(1 + viewsPerHour(v, now)) + 0.8 * Math.log10(issue ? issue.channels : 1) + (v.topic === "news" ? 0 : 0.5);
+    return { v, issue: issue?.word, score };
+  });
+  const seen = {};
+  const ordered = [];
+  const value = (x) => x.score - 0.12 * (seen[x.issue] || 0) - 0.06 * (seen[x.v.topic] || 0);
+  while (list.length) {
+    let best = 0;
+    for (let i = 1; i < list.length; i++) if (value(list[i]) > value(list[best])) best = i;
+    const [x] = list.splice(best, 1);
+    if (x.issue) seen[x.issue] = (seen[x.issue] || 0) + 1;
+    seen[x.v.topic] = (seen[x.v.topic] || 0) + 1;
+    ordered.push(x.v);
+  }
+  return ordered;
 }
 
 async function fetchHot(env, region) {
   const base = trendSearchParams(region, 24);
   const pages = await searchAll(env, [
-    { ...base, q: ECONOMY_QUERY[region] },
     { ...base, videoCategoryId: NEWS_CATEGORY },
-    base,
+    // 방금 터진 뉴스는 하루치 조회수 순위에 못 들 수 있어 최근 8시간을 따로 찾습니다.
+    { ...trendSearchParams(region, 8), videoCategoryId: NEWS_CATEGORY },
+    { ...base, q: WORLD_QUERY[region] },
+    { ...base, q: ISSUE_ECONOMY_QUERY[region] },
   ]);
-  const videos = (await fetchVideosByIds(env, videoIdsOf(pages)))
+  const videos = (await fetchVideosByIds(env, videoIdsOf(pages), { keepTags: true }))
     .filter((v) => isKoreanVideo(v) === (region === "KR"))
     .map((v) => ({ ...v, topic: trendTopic(v, region) }))
-    .sort((a, b) => b.views - a.views);
-
-  // 경제 영상이 조회수가 큰 뉴스에 밀리지 않도록 번갈아 놓습니다.
-  const pick = (topic) => videos.filter((v) => v.topic === topic).slice(0, TOPIC_MAX_ITEMS);
-  const [economy, news] = [pick("economy"), pick("news")];
-  const first = [];
-  for (let i = 0; i < Math.max(economy.length, news.length); i++) {
-    if (economy[i]) first.push(economy[i]);
-    if (news[i]) first.push(news[i]);
-  }
-  return { videos: [...first, ...videos.filter((v) => !v.topic)], searches: pages.length };
+    .filter((v) => v.topic);
+  return { videos: orderIssues(videos, Date.now()).map(({ tags, ...v }) => v), searches: pages.length };
 }
 
 async function fetchRising(env, region) {

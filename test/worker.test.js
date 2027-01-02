@@ -291,10 +291,10 @@ test("새로 가져오기는 저장된 결과를 바꾸고, 새로고침은 검�
   assert.equal((await get("/api/library")).history[0].n, 1);
 
   searchPages = [[{ id: "kr000000001" }]];
-  const trend = "/api/trends?region=KR&type=hot";
+  const trend = "/api/trends?region=KR&type=rising";
   await get(trend);
   assert.equal((await get(`${trend}&refresh=cache`)).searches, 0);
-  assert.equal((await get(`${trend}&refresh=fresh`)).searches, 3);
+  assert.equal((await get(`${trend}&refresh=fresh`)).searches, 1);
 });
 
 test("일부 검색이 실패한 결과는 저장하지 않는다", async () => {
@@ -353,7 +353,6 @@ test("AI 음악은 정렬과 상관없이 모든 결과에서 뺀다", async () 
   const expected = keep.map((v) => v.id).sort();
   for (const path of [
     ...["recommended", "date", "views", "likes", "subscribers"].map((s) => `/api/search?q=a&sortBy=${s}`),
-    "/api/trends?region=KR&type=hot",
     "/api/trends?region=KR&type=rising",
   ]) {
     const { videos } = (await call(path, { token })).body;
@@ -429,42 +428,51 @@ test("영상 조회에 실패한 채널은 기준값에서 뺀다", async () => 
   assert.deepEqual(body.channels, {});
 });
 
-test("핫 트렌드는 조회수순이고, 저장된 결과는 검색 횟수를 쓰지 않는다", async () => {
+test("핫 이슈는 저장된 결과로 검색 횟수를 아끼고, 국내와 해외를 나눈다", async () => {
   const token = await login("g-user");
+  const news = { categoryId: "25" };
   searchPages = [[
-    { id: "kr000000001", views: 100 },
-    { id: "en000000001", title: "English", views: 999 },
-    { id: "kr000000002", views: 500 },
+    { id: "kr000000001", views: 100, ...news },
+    { id: "en000000001", title: "English", views: 999, ...news },
+    { id: "kr000000002", views: 50000, ...news },
   ]];
   const get = async (region) => (await call(`/api/trends?region=${region}&type=hot`, { token })).body;
   const first = await get("KR");
   assert.deepEqual(first.videos.map((v) => v.id), ["kr000000002", "kr000000001"]);
-  assert.equal(first.searches, 3);
+  assert.equal(first.searches, 4);
   fetchCount = 0;
   const second = await get("KR");
   assert.deepEqual(second.videos, first.videos);
   assert.deepEqual([second.searches, fetchCount], [0, 0]);
-  assert.deepEqual((await get("US")).videos.map((v) => v.id), ["en000000001"]);
 });
 
-test("핫 트렌드는 경제와 뉴스를 번갈아 먼저 보여 준다", async () => {
+test("핫 이슈는 뉴스만 보여 주고, 방금 터져 여러 채널이 다루는 이슈를 먼저 놓는다", async () => {
   const token = await login("g-user");
-  const economy = [{ id: "eco00000001", title: "금리 인하 전망", views: 10 }, { id: "eco00000002", title: "코스피 급등", views: 20 }];
-  const news = [1, 2, 3].map((n) => ({ id: `news000000${n}`, title: "속보", views: n * 1000, categoryId: "25" }));
-  const all = [{ id: "music000001", title: "뮤직비디오", views: 999999 }, news[2]];
-  searchPages = { byTopic: { economy, news, all } };
+  const from = (n) => ({ categoryId: "25", channelId: channelId(n), channelTitle: `방송${n}` });
+  const news = [
+    { id: "iran0000001", title: "[속보] 이란 공습 재개", hoursAgo: 3, views: 80000, ...from(1) },
+    { id: "iran0000002", title: "이란 공습, 미사일 반격", hoursAgo: 4, views: 70000, ...from(2) },
+    { id: "iran0000003", title: "이란 공습 현장", hoursAgo: 5, views: 60000, ...from(3) },
+    { id: "cold0000001", title: "강추위 계속", hoursAgo: 21, views: 600000, ...from(4) },
+  ];
+  const economy = [
+    { id: "rate0000001", title: "환율 1500원 돌파", hoursAgo: 5, views: 50000, categoryId: "22" },
+    { id: "game0000001", title: "총 500만원 투자 받은 하드코어", hoursAgo: 5, views: 900000, categoryId: "20" },
+    { id: "show0000001", title: "부부 전쟁", hoursAgo: 5, views: 900000, categoryId: "24" },
+    { id: "vlog0000001", title: "일상 브이로그", hoursAgo: 5, views: 900000, categoryId: "22" },
+  ];
+  searchPages = { byTopic: { economy, news } };
   const first = (await call("/api/trends?region=KR&type=hot", { token })).body;
-  assert.deepEqual(first.videos.map((v) => [v.id, v.topic]), [
-    ["eco00000002", "economy"], ["news0000003", "news"], ["eco00000001", "economy"],
-    ["news0000002", "news"], ["news0000001", "news"], ["music000001", ""],
-  ]);
+  const topics = Object.fromEntries(first.videos.map((v) => [v.id, v.topic]));
+  assert.deepEqual(topics, { iran0000001: "world", iran0000002: "world", iran0000003: "world", rate0000001: "economy", cold0000001: "news" });
+  assert.equal(first.videos[0].id, "iran0000001");
+  assert.equal(first.videos.at(-1).id, "cold0000001");
 
   // 한 가지 검색이 실패해도 나머지는 보여 줍니다.
-  env.ALLOWED_USERS_KV.data.delete("trend:v5:KR:hot");
-  searchPages = { byTopic: { economy: null, news, all } };
+  env.ALLOWED_USERS_KV.data.delete("trend:v6:KR:hot");
+  searchPages = { byTopic: { economy: null, news } };
   const partial = (await call("/api/trends?region=KR&type=hot", { token })).body;
-  assert.equal(partial.searches, 2);
-  assert.equal(partial.videos.length, 4);
+  assert.deepEqual([partial.searches, partial.videos.length], [2, 4]);
 });
 
 test("국내 영상이 모자라면 최대 3번까지만 검색한다", async () => {
