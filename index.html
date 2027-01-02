@@ -604,6 +604,7 @@
 
     .topic-tag { display: inline-block; font-size: 12px; font-weight: 700; margin-bottom: 3px; }
     .topic-tag.economy { color: #34d399; }
+    .topic-tag.world { color: #fb7185; }
     .topic-tag.news { color: #93c5fd; }
 
     /* Analysis Table */
@@ -753,7 +754,7 @@
           <button type="button" data-region="US">해외</button>
         </div>
         <div class="trend-buttons">
-          <button type="button" class="trend-btn" data-trend="hot" title="최근 24시간 영상. 경제·재테크와 뉴스·이슈를 먼저 보여 줍니다">🔥 핫 트렌드</button>
+          <button type="button" class="trend-btn" data-trend="hot" title="최근 24시간 뉴스. 전쟁·분쟁, 경제·금융 등 여러 채널이 다루는 큰 이슈부터 보여 줍니다">🔥 핫 이슈</button>
           <button type="button" class="trend-btn" data-trend="rising" title="최근 7일 영상을 시간당 조회수와 구독자 대비 조회수로">📈 급상승</button>
           <button type="button" class="trend-btn" data-trend="chart" title="YouTube 공식 순위 (음악, 영화, 게임 위주)">🏆 인기 차트</button>
           <button type="button" class="trend-btn" id="keyword-btn" title="최근 3일 인기 영상의 제목과 태그에 많이 나온 말">🔑 키워드 순위</button>
@@ -1791,8 +1792,8 @@
     const runSearch = () => runExclusive(() => performSearch());
 
     /* Trends: 검색어 없이 버튼으로 보기 */
-    const TOPIC_LABEL = { economy: "경제·재테크", news: "뉴스·이슈" };
-    const TREND_LABEL = { hot: "🔥 핫 트렌드", rising: "📈 급상승", chart: "🏆 인기 차트" };
+    const TOPIC_LABEL = { world: "전쟁·분쟁", economy: "경제·금융", news: "뉴스" };
+    const TREND_LABEL = { hot: "🔥 핫 이슈", rising: "📈 급상승", chart: "🏆 인기 차트" };
 
     function renderTrendButtons() {
       document.querySelectorAll("[data-region]").forEach((b) => {
@@ -1961,7 +1962,7 @@
 
     function renderRefreshButton() {
       const btn = document.getElementById("refresh-btn");
-      const cost = activeTrend ? { hot: "검색 3회", rising: "검색 1~3회", chart: "검색 0회" }[activeTrend.type] : "검색 2회";
+      const cost = activeTrend ? { hot: "검색 4회", rising: "검색 1~3회", chart: "검색 0회" }[activeTrend.type] : "검색 2회";
       btn.classList.toggle("hidden", currentView === "favorites" || !hasSearched);
       btn.innerHTML = `🔄 새로 가져오기 <small>${cost}</small>`;
     }
