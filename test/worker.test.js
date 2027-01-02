@@ -362,6 +362,43 @@ test("AI 음악은 정렬과 상관없이 모든 결과에서 뺀다", async () 
   }
 });
 
+test("키워드 순위는 여러 채널에서 쓴 말을 세고, 저장된 결과는 검색 횟수를 쓰지 않는다", async () => {
+  const token = await login("g-user");
+  assert.equal((await call("/api/keywords?region=XX", { token })).status, 400);
+  assert.equal((await call("/api/keywords?region=KR")).status, 401);
+  const from = (n) => ({ channelId: channelId(n), channelTitle: `방송${n}` });
+  searchPages = { byTopic: {
+    all: [
+      { id: "kw000000001", title: "환율이 미쳤다! 오늘 결국", views: 5000, ...from(1) },
+      { id: "kw000000002", title: "환율 전망 [속보]", views: 7000, ...from(2), tags: ["쿠바"] },
+      { id: "kw000000003", title: "쿠바 공습 현장", views: 9000, ...from(3) },
+      { id: "kw000000004", title: "쿠바에서 본 공습", views: 9000, ...from(4) },
+      { id: "kw000000005", title: "먹방투어 방송5 1편", views: 9e6, ...from(5) },
+      { id: "kw000000006", title: "먹방투어 방송5 2편", views: 9e6, ...from(5) },
+      { id: "kw000000007", title: "쿠바 노래", views: 9e6, ...from(6), channelTitle: "AI MUSIC" },
+    ],
+    news: [],
+    economy: [
+      { id: "kw000000008", title: "부동산 환율", views: 100, ...from(7) },
+      { id: "kw000000009", title: "부동산 이야기", views: 100, ...from(8) },
+    ],
+  } };
+  const { body } = await call("/api/keywords?region=KR", { token });
+  assert.deepEqual(body.keywords.map((k) => [k.word, k.count, k.channels]), [["쿠바", 3, 3], ["공습", 2, 2], ["환율", 2, 2]]);
+  assert.equal(body.keywords[0].views, 25000);
+  assert.equal(body.searches, 3);
+  assert.equal((await call("/api/keywords?region=KR", { token })).body.searches, 0);
+  assert.equal((await call("/api/keywords?region=KR&refresh=fresh", { token })).body.searches, 3);
+
+  // 태그는 다른 응답에 실리지 않음
+  assert.ok((await call("/api/trends?region=KR&type=hot", { token })).body.videos.every((v) => !("tags" in v)));
+  // 일부 검색이 실패하면 저장하지 않음
+  delete searchPages.byTopic.news;
+  env.ALLOWED_USERS_KV.data.delete("keyword:v1:KR");
+  assert.equal((await call("/api/keywords?region=KR", { token })).body.searches, 2);
+  assert.ok(!env.ALLOWED_USERS_KV.data.has("keyword:v1:KR"));
+});
+
 test("3분 이하 세로 영상은 쇼츠, 가로 영상은 일반으로 나눈다", async () => {
   const token = await login("g-user");
   player = {

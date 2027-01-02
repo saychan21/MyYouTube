@@ -136,6 +136,11 @@ export default {
       return handleTrends(env, url, corsHeaders);
     }
 
+    // 인기 영상에서 뽑은 키워드 순위
+    if (url.pathname === "/api/keywords") {
+      return handleKeywords(env, url, corsHeaders);
+    }
+
     // 2. 검색 API (/api/search) - 검색 버튼 클릭 또는 Enter 시 실행
     if (url.pathname === "/api/search") {
       const q = (url.searchParams.get("q") || "").trim();
@@ -300,13 +305,13 @@ function videoIdsOf(pages) {
   return [...new Set(pages.flatMap((p) => p.items || []).map((i) => i?.id?.videoId).filter(Boolean))];
 }
 
-async function fetchVideosByIds(env, ids) {
+async function fetchVideosByIds(env, ids, options) {
   const batches = [];
   for (let i = 0; i < ids.length; i += 50) batches.push(ids.slice(i, i + 50));
   const lists = await Promise.all(
     batches.map(async (batch) => addChannelInfo(env, await fetchVideos(env, { id: batch.join(",") })))
   );
-  return dropAiMusic(lists.flat());
+  return dropAiMusic(lists.flat(), options);
 }
 
 /* 쇼츠 구분: API에 쇼츠 여부가 없어 길이와 화면 비율로 판단합니다.
@@ -375,7 +380,7 @@ function duetOf(title) {
 }
 
 // AI 음악을 뺍니다. 같은 두 가수의 AI 듀엣이 여러 개 있으면, 작은 채널이 올린 같은 듀엣도 AI로 봅니다.
-function dropAiMusic(videos) {
+function dropAiMusic(videos, { keepTags = false } = {}) {
   const duets = {};
   for (const v of videos) {
     const duet = v.ai_music && duetOf(v.title);
@@ -383,7 +388,7 @@ function dropAiMusic(videos) {
   }
   return videos
     .filter((v) => !v.ai_music && !(v.subscribers < 100000 && duets[duetOf(v.title)] >= 2))
-    .map(({ ai_music, musical, ...v }) => v);
+    .map(({ ai_music, musical, tags, ...v }) => (keepTags ? { ...v, tags } : v));
 }
 
 async function fetchVideos(env, params) {
@@ -408,6 +413,7 @@ async function fetchVideos(env, params) {
       views: Number(stats.viewCount || 0),
       likes: Number(stats.likeCount || 0),
       comments: stats.commentCount === undefined ? null : Number(stats.commentCount), // null이면 댓글 사용 중지
+      tags: snippet.tags || [],
       ai_music: isAiMusic(snippet),
       musical: isMusical({ title: "", channelTitle: "", ...snippet }),
       subscribers: 0,
@@ -511,9 +517,9 @@ async function handleTrends(env, url, corsHeaders) {
   return jsonResponse({ ...data, searches: result.searches }, 200, corsHeaders);
 }
 
-async function fetchChart(env, region) {
+async function fetchChart(env, region, options) {
   const videos = await fetchVideos(env, { chart: "mostPopular", regionCode: region, maxResults: "50" });
-  return { videos: dropAiMusic(await addChannelInfo(env, videos)), searches: 0 };
+  return { videos: dropAiMusic(await addChannelInfo(env, videos), options), searches: 0 };
 }
 
 function trendSearchParams(region, hours) {
@@ -594,6 +600,182 @@ async function fetchRising(env, region) {
   } while (pageToken && found.size < TREND_ENOUGH && searches < TREND_MAX_PAGES);
 
   return { videos: [...found.values()].sort((a, b) => risingScore(b, now) - risingScore(a, now)), searches };
+}
+
+/* 키워드 순위: YouTube가 검색어 순위를 제공하지 않아, 인기 영상의 제목과 태그에 많이 나온 말로 순위를 만듭니다.
+   한 채널이 같은 말을 반복해도 순위가 오르지 않도록 서로 다른 채널 수를 중심으로 봅니다. */
+const KEYWORD_MAX = 100;
+const KEYWORD_MAX_LENGTH = 20;
+const STOPWORDS = new Set(
+  (`영상 뉴스 자막뉴스 뉴스특보 특보 유튜브 쇼츠 이유 오늘 어제 내일 지금 진짜 정말 결국 속보 단독 라이브 실시간 방송 생방송 공식 하이라이트 풀버전 풀영상 다시보기 모음 모음집
+   충격 반응 사람 사람들 우리 이것 그것 저것 이거 그거 그냥 최초 공개 최고 최신 최근 현장 순간 모두 역대급 레전드 대박 무조건 절대 바로 갑자기 드디어 아직 이미 먼저 다시 함께 가장 너무 매우 제일 완전 역시
+   이번 이제 요즘 올해 작년 내년 새해 하루 시간 만에 때문 정도 이상 이하 이후 이전 사이 동안 중에 대한 위한 통해 위해 대해 그리고 하지만 그런데 그래서 근데 만약 혹시 과연 어떻게 무엇 무슨 어떤 누가 누구 언제 어디 여기 저기 거기 얼마 몇
+   하나 둘 번째 첫 두 세 한 그 이 저 것 수 등 및 더 안 못 잘 왜 또 내 제 나 너 내가 네가 제가 나는 당신 여러분 자신 모든 전부 진심 정체 비밀 방법 추천 후기 리뷰 총정리 정리 요약 분석 전망 이슈 화제 논란 영상공개 예고 예고편 본방 회차 편집 구독 좋아요 댓글 채널
+   한국 국내 해외 세계 전세계 오전 오후 아침 저녁 새벽 사실 상황 문제 결과 시작 마지막 처음 엄마 아빠 아들 딸 남자 여자 친구 아이
+   없이 것도 아무 깜짝 체크 모아보기 등장 일이 결산 친구들 직접 많이 핵심 나라 만들어 이게 그게 계속 살다살다 이렇게 그렇게 저렇게 온다 간다 몰래 첫날 최대 최저 최악 최소 근황 통합본 몰아보기 원곡 분위기 인생 조건 발칵 곳곳 전국 수상 대상 교수 박사 선수 대표 유튜버 사건 경고 대결 직캠 무대 본방송 1부 2부 3부 4부 가지 모습 이야기 생각 마음 소식 기자 앵커 특집 회장 의원 누나 오빠 언니 형 ` +
+  `the and for with from that this you your are was were has have had not but all can will just how why what when who where which his her him she they them their our its it's i'm don't out about into over after before more most than then there here
+   new live full video videos official shorts short news today tonight now breaking update latest watch first last best top vs ft feat part episode ep day days week year years time world one two three get gets got make makes made like be been is in on of to at by as an or if it he we my me no so do does did up off us
+   says say said goes going go back really very every never ever still only also big people man woman thing things way highlights trailer teaser clip clips music song lyrics audio mv hd 4k reaction reacts report analysis show game channel subscribe youtube viral trending explained secret real reason insane own see buy test story facts season released review pre-teaser updates hindi dubbed tamil telugu eng sub kor cc eating mukbang superhit blockbuster january february march april may june july august september october november december monday tuesday wednesday thursday friday saturday sunday amid could would should during under against being while down`).split(/\s+/)
+);
+// 긴 조사부터 확인합니다.
+const PARTICLES = /(에서는|에게서|으로는|이라는|이라고|까지도|에서|에게|한테|으로|이랑|까지|부터|처럼|보다|마다|이나|라는|라고|은|는|이|가|을|를|의|에|와|과|도|로|만|랑|야)$/;
+const VERB_ENDINGS = /(습니다|입니다|니다|세요|네요|어요|아요|해요|예요|이유|했다|한다|된다|됐다|났다|없다|있다|이다|하다|던|했던|하는|있는|없는|되는|라는|다는|하고|하면|해서|지만|려고|면서|자마자|더니|는데|은데|ㄴ데|할까|일까|을까|인가|는가|려면|아서|어서|했더니|않은|않는|않고|같은|이런|저런|그런|모르는|나온|나오는|만든|만드는|했는데|됐|했|된|될|할|겠|려|죠|까|네|냐|듯|채|며|적인|로운|스러운|서운|려운|거운|어난|아난|[가-힣]{2}한|지고|어질|라고요)$/;
+// "다"로 끝나면 대개 서술어입니다. (예: 미쳤다)
+const NOUNS_IN_DA = /(캐나다|판다|혼다|바다|우간다|르완다|플로리다|람다|소다|수다)$/;
+const DATE_OR_COUNT = /^\d[\d.,]*([a-z%]{1,3}|년|월|일|시|분|초|개|명|만|억|조|원|회|위|화|살|세|차|대|배|번|년대|만원|억원|만에|일차|가지|부|부작|강|편|화차|km|kg)?$|^ep\.?\d*$|\d{5,}/;
+
+const keywordKey = (s) => s.toLowerCase().replace(/[\s#_·-]+/g, "");
+
+function isUsableKeyword(word) {
+  const key = keywordKey(word);
+  const hangul = HANGUL.test(key);
+  return (
+    /^[\p{L}\p{N}\s.&'’·-]+$/u.test(word) &&
+    /^[\p{Script=Hangul}\p{Script=Latin}\p{N}\s.&'’·-]+$/u.test(word) &&
+    key.length >= (hangul ? 2 : 3) &&
+    word.length <= KEYWORD_MAX_LENGTH &&
+    !STOPWORDS.has(key) &&
+    !STOPWORDS.has(word.toLowerCase()) &&
+    !DATE_OR_COUNT.test(key)
+  );
+}
+
+function titleWords(title) {
+  return title
+    .normalize("NFC")
+    .replace(/[’`]/g, "'")
+    .split(/[^\p{L}\p{N}'.&-]+/u)
+    .map((w) => w.replace(/^['.&-]+|['.&-]+$/g, "").replace(/'s$/i, ""))
+    .filter(Boolean);
+}
+
+// 영상 목록 → [{ word, count(영상 수), channels, views }]. skip(v, key)가 참이면 그 영상에서는 세지 않습니다.
+function rankKeywords(videos, skip = () => false) {
+  const rows = videos.map((v) => ({
+    v,
+    words: titleWords(v.title),
+    tags: (v.tags || []).map((t) => t.normalize("NFC").replace(/^#/, "").trim()).filter((t) => t.split(/\s+/).length <= 3),
+    compactTitle: keywordKey(v.title),
+    compactChannel: keywordKey(v.channel),
+  }));
+
+  // 그대로 쓰인 말의 목록. "환율이"에서 "이"를 떼어도 되는지 확인할 때 씁니다.
+  const known = new Map();
+  const tagKeys = new Set();
+  for (const { words, tags } of rows) {
+    for (const w of new Set(words.map(keywordKey))) known.set(w, (known.get(w) || 0) + 1);
+    for (const t of tags) tagKeys.add(keywordKey(t));
+  }
+  const isKnown = (key) => known.has(key) || tagKeys.has(key);
+  const stem = (word) => {
+    if (!HANGUL.test(word)) {
+      const singular = word.replace(/(?<=[a-z]{3})s$/i, ""); // Stocks → Stock
+      return singular !== word && isKnown(keywordKey(singular)) ? singular : word;
+    }
+    const clear = word.replace(/(은|는|이|을|를|의|에서|에게)$/, "");
+    if (clear !== word && clear.length >= 4) return clear; // 한국은행이 → 한국은행
+    const base = word.replace(PARTICLES, "");
+    if (base !== word && base.length >= 2 && isKnown(keywordKey(base))) return base;
+    return word;
+  };
+  const isNoun = (word) => tagKeys.has(keywordKey(word)) || !(HANGUL.test(word) && (VERB_ENDINGS.test(word) || (/다$/.test(word) && !NOUNS_IN_DA.test(word)) || /(은|는|을|를|의|에|에서|에게|으로)$/.test(word)));
+
+  const found = new Map();
+  for (const { v, words, tags, compactTitle, compactChannel } of rows) {
+    const inVideo = new Map(); // key → [표기, 제목에 있는지]
+    let before = "";
+    for (const raw of words) {
+      const word = stem(raw);
+      const usable = isUsableKeyword(word) && isNoun(word);
+      if (usable) inVideo.set(keywordKey(word), [word, true]);
+      // 나란히 쓰인 두 단어 (예: Stock Market, 금리 인하)
+      const pair = `${before} ${word}`;
+      if (usable && before && before !== word && isUsableKeyword(pair)) inVideo.set(keywordKey(pair), [pair, true]);
+      before = usable && word === raw ? word : "";
+    }
+    for (const tag of tags) {
+      const key = keywordKey(tag);
+      if (isUsableKeyword(tag) && !inVideo.has(key)) inVideo.set(key, [tag, compactTitle.includes(key)]);
+    }
+    for (const [key, [word, inTitle]] of inVideo) {
+      if (compactChannel.includes(key) || skip(v, key)) continue; // 방송사 이름 등 자기 채널 이름
+      if (!found.has(key)) found.set(key, { key, forms: {}, ids: new Set(), channels: new Map(), views: 0, titles: 0 });
+      const k = found.get(key);
+      k.forms[word] = (k.forms[word] || 0) + 1;
+      k.ids.add(v.id);
+      k.views += v.views;
+      k.titles += inTitle ? 1 : 0;
+      k.channels.set(v.channelId, Math.max(k.channels.get(v.channelId) || 0, v.views));
+    }
+  }
+
+  const ranked = [...found.values()]
+    .filter((k) => k.channels.size >= 2 && k.titles >= 1)
+    .map((k) => ({ ...k, score: [...k.channels.values()].reduce((sum, views) => sum + Math.log10(10 + views), 0) }))
+    .sort((a, b) => b.score - a.score || b.views - a.views);
+
+  const overlap = (a, b) => [...a.ids].filter((id) => b.ids.has(id)).length / a.ids.size;
+  // 한 단어가 거의 늘 같은 두 단어로 쓰이면 두 단어 쪽을 남기고(Dulquer → Dulquer Salmaan),
+  // 그 밖에 거의 같은 영상들을 가리키는 비슷한 말은 순위가 높은 하나만 남깁니다.
+  const kept = [];
+  for (const k of ranked) {
+    const similar = (o) => o.key !== k.key && (o.key.includes(k.key) || k.key.includes(o.key));
+    const longer = ranked.find((o) => o.key.length > k.key.length && similar(o) && overlap(k, o) >= 0.6);
+    const pick = longer || k;
+    if (kept.includes(pick) || kept.some((o) => (o.key.includes(pick.key) || pick.key.includes(o.key)) && overlap(pick, o) >= 0.6)) continue;
+    kept.push(pick);
+    if (kept.length >= KEYWORD_MAX) break;
+  }
+  return kept.map((k) => ({
+    word: Object.entries(k.forms).sort((a, b) => b[1] - a[1])[0][0],
+    count: k.ids.size,
+    channels: k.channels.size,
+    views: k.views,
+  }));
+}
+
+/* 키워드 순위 (/api/keywords): 최근 3일 인기 영상에서 키워드를 뽑아 최대 100위까지 돌려줍니다. */
+async function handleKeywords(env, url, corsHeaders) {
+  const region = url.searchParams.get("region") || "";
+  if (!["KR", "US"].includes(region)) return jsonResponse({ error: "올바르지 않은 요청입니다." }, 400, corsHeaders);
+  if (!env.YT_API_KEY) {
+    return jsonResponse({ error: "서버에 YT_API_KEY가 설정되지 않았습니다." }, 500, corsHeaders);
+  }
+
+  const cacheKey = `keyword:v1:${region}`;
+  const saved = url.searchParams.get("refresh") === "fresh" ? null : await readCache(env, cacheKey);
+  if (saved) return jsonResponse({ ...saved, searches: 0 }, 200, corsHeaders);
+
+  try {
+    const base = trendSearchParams(region, 72);
+    const list = [base, { ...base, videoCategoryId: NEWS_CATEGORY }, { ...base, q: ECONOMY_QUERY[region] }];
+    const settled = await Promise.allSettled(list.map((params) => searchAll(env, [params])));
+    const pages = settled.map((r) => (r.status === "fulfilled" ? r.value : []));
+    const searches = pages.flat().length;
+    if (!searches) throw settled[0].reason;
+
+    const [general, economy] = [videoIdsOf([...pages[0], ...pages[1]]), videoIdsOf(pages[2])];
+    const [searched, chart] = await Promise.all([
+      fetchVideosByIds(env, [...new Set([...general, ...economy])], { keepTags: true }),
+      // 공식 인기 차트는 검색 횟수를 쓰지 않습니다. 실패해도 나머지로 순위를 만듭니다.
+      fetchChart(env, region, { keepTags: true }).then((r) => r.videos).catch(() => []),
+    ]);
+    const videos = [...new Map([...searched, ...chart].map((v) => [v.id, v])).values()].filter((v) =>
+      region === "KR" ? isKoreanVideo(v) : ENGLISH_NEWS_COUNTRIES.includes(v.country)
+    );
+
+    // "경제", "주식"처럼 우리가 검색에 쓴 말은 그 검색으로만 찾은 영상에서는 세지 않습니다.
+    const queryWords = new Set(ECONOMY_QUERY[region].split("|").flatMap((q) => [q, ...q.split(" ")]).map(keywordKey));
+    const elsewhere = new Set([...general, ...chart.map((v) => v.id)]);
+    const keywords = rankKeywords(videos, (v, key) => queryWords.has(key) && !elsewhere.has(v.id));
+
+    const data = { keywords, videoCount: videos.length, fetched_at: Date.now() };
+    // 일부 검색이 실패한 결과는 저장하지 않습니다.
+    if (keywords.length && searches === list.length) await writeCache(env, cacheKey, data);
+    return jsonResponse({ ...data, searches }, 200, corsHeaders);
+  } catch (err) {
+    return youtubeErrorResponse(err, corsHeaders);
+  }
 }
 
 function parseEnvEmails(env) {
