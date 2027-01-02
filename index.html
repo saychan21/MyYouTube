@@ -591,7 +591,9 @@
     .topic-tag.news { color: #93c5fd; }
 
     /* Analysis Table */
-    .analysis { display: grid; grid-template-columns: minmax(0, 1fr) clamp(320px, 24vw, 440px); gap: 16px; align-items: start; margin-bottom: 34px; }
+    /* 상세 화면은 영상을 누를 때만 오른쪽에 나옵니다. */
+    .analysis { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; margin-bottom: 34px; }
+    .analysis:has(.detail.open) { grid-template-columns: minmax(0, 1fr) clamp(320px, 24vw, 440px); }
     .analysis-list, .detail { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; }
     .analysis-list { overflow: hidden; container-type: inline-size; }
     .table-scroll, .detail { color-scheme: dark; }
@@ -643,7 +645,8 @@
       flex: 1; height: 36px; display: flex; align-items: center; justify-content: center; border-radius: 10px;
       background: var(--accent); color: #fff; font-size: 15px; font-weight: 600; text-decoration: none;
     }
-    .detail-close { display: none; }
+    .detail:not(.open) { display: none; }
+    .detail-close { display: block; width: 100%; margin-bottom: 12px; cursor: pointer; }
 
     /* 표가 좁아지면 덜 중요한 열부터 숨김 (판단 이유는 상세, 조회수는 시간당 조회수 아래에도 표시) */
     .c-reason { min-width: 200px; }
@@ -655,13 +658,11 @@
     }
 
     @media (max-width: 1260px) {
-      .analysis { grid-template-columns: minmax(0, 1fr); }
-      .detail { display: none; }
+      .analysis, .analysis:has(.detail.open) { grid-template-columns: minmax(0, 1fr); }
       .detail.open {
-        display: block; position: fixed; left: 0; right: 0; bottom: 0; top: auto; z-index: 20;
+        position: fixed; left: 0; right: 0; bottom: 0; top: auto; z-index: 20;
         max-width: 620px; margin: 0 auto; max-height: 86vh; border-radius: 18px 18px 0 0; box-shadow: 0 -12px 40px rgba(0, 0, 0, 0.6);
       }
-      .detail-close { display: block; width: 100%; margin-bottom: 12px; cursor: pointer; }
     }
 
     @media (max-width: 920px) {
@@ -871,8 +872,7 @@
 
     let viewMode = localStorage.getItem(MODE_STORAGE_KEY) === "cards" ? "cards" : "table";
     let tableSort = "score";
-    let selectedId = "";
-    let detailOpen = false;
+    let selectedId = ""; // 상세 화면에 보여 줄 영상. 비어 있으면 닫힌 상태
     let hasSearched = false;
     let searching = false;
     let resultAt = null; // 결과를 YouTube에서 가져온 시각
@@ -1238,7 +1238,7 @@
     document.querySelectorAll(".tab-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         currentView = btn.dataset.view;
-        detailOpen = false;
+        selectedId = "";
         renderResults();
         if (currentView === "favorites") loadBaselines([...favorites.values()]);
       });
@@ -1613,8 +1613,7 @@
         : `<th><span>${c.label}</span></th>`).join("");
 
       if (!rows.some((a) => a.v.id === selectedId)) {
-        selectedId = rows[0]?.v.id || "";
-        detailOpen = false;
+        selectedId = "";
       }
 
       const body = document.getElementById("analysis-body");
@@ -1660,9 +1659,9 @@
 
     function renderDetail(a) {
       const panel = document.getElementById("detail-panel");
-      panel.classList.toggle("open", Boolean(a) && detailOpen);
+      panel.classList.toggle("open", Boolean(a));
       if (!a) {
-        panel.innerHTML = `<div class="card-meta">영상을 선택하면 자세한 분석이 표시됩니다.</div>`;
+        panel.innerHTML = "";
         return;
       }
       const { v } = a;
@@ -1708,12 +1707,11 @@
         return;
       }
       if (e.target.closest("[data-close]")) {
-        detailOpen = false;
-        renderResults();
+        selectRow("");
         return;
       }
       const row = e.target.closest("tr[data-id]");
-      if (row) selectRow(row.dataset.id);
+      if (row) selectRow(row.dataset.id === selectedId ? "" : row.dataset.id); // 한 번 더 누르면 닫기
     });
 
     document.getElementById("analysis-body").addEventListener("keydown", (e) => {
@@ -1725,10 +1723,18 @@
       }
     });
 
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && selectedId) selectRow("");
+    });
+
     function selectRow(id) {
+      // 상세 화면이 열리고 닫히면 표의 폭과 줄 높이가 바뀌므로, 누른 영상이 제자리에 보이게 맞춥니다.
+      const anchor = id || selectedId;
+      const rowTop = () => document.querySelector(`tr[data-id="${anchor}"]`)?.getBoundingClientRect().top ?? 0;
+      const before = rowTop();
       selectedId = id;
-      detailOpen = true;
       renderResults();
+      document.querySelector(".table-scroll").scrollTop += rowTop() - before;
       document.getElementById("detail-panel").scrollTop = 0;
     }
 
@@ -1779,7 +1785,7 @@
     async function loadTrend(type, refresh = "") {
       const region = trendRegion;
       if (!refresh && (currentView === "favorites" || currentView === "trending")) currentView = "all";
-      detailOpen = false;
+      selectedId = "";
       renderResults();
       showSearching();
 
@@ -1913,7 +1919,7 @@
       }
 
       if (currentView === "favorites") currentView = "all";
-      detailOpen = false;
+      selectedId = "";
       renderResults();
       showSearching();
 
