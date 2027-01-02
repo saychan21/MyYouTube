@@ -586,6 +586,22 @@
       transform: translate(-50%, -60px); pointer-events: none;
     }
 
+    /* Keyword Ranking */
+    .kw-panel { margin-bottom: 14px; }
+    .kw-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+    .kw-head h2 { margin: 0 0 4px; font-size: 19px; }
+    .kw-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: 8px; }
+    .kw-item { width: 100%; height: auto; display: flex; align-items: center; gap: 12px; padding: 10px 14px; text-align: left; background: var(--surface-2); cursor: pointer; }
+    .kw-item:hover { border-color: var(--accent); }
+    .kw-item:disabled { opacity: 0.6; cursor: wait; }
+    .kw-rank { flex: none; min-width: 28px; font-size: 17px; font-weight: 800; color: var(--muted); text-align: right; }
+    .kw-rank.top { color: #fb923c; }
+    .kw-item > span:last-child { min-width: 0; }
+    .kw-item strong { display: block; font-size: 16px; overflow-wrap: anywhere; white-space: normal; }
+    .kw-item small { color: var(--muted); font-size: 13px; font-weight: 400; }
+    .kw-more { display: block; width: min(100%, 360px); height: 48px; margin: 14px auto 0; font-size: 16px; }
+    .kw-end { text-align: center; margin-top: 14px; }
+
     .topic-tag { display: inline-block; font-size: 12px; font-weight: 700; margin-bottom: 3px; }
     .topic-tag.economy { color: #34d399; }
     .topic-tag.news { color: #93c5fd; }
@@ -740,9 +756,13 @@
           <button type="button" class="trend-btn" data-trend="hot" title="최근 24시간 영상. 경제·재테크와 뉴스·이슈를 먼저 보여 줍니다">🔥 핫 트렌드</button>
           <button type="button" class="trend-btn" data-trend="rising" title="최근 7일 영상을 시간당 조회수와 구독자 대비 조회수로">📈 급상승</button>
           <button type="button" class="trend-btn" data-trend="chart" title="YouTube 공식 순위 (음악, 영화, 게임 위주)">🏆 인기 차트</button>
+          <button type="button" class="trend-btn" id="keyword-btn" title="최근 3일 인기 영상의 제목과 태그에 많이 나온 말">🔑 키워드 순위</button>
         </div>
         <span class="card-meta">검색어 없이 바로 봅니다. 결과는 약 1시간마다 새로 뽑습니다.</span>
       </div>
+
+      <!-- Keyword Ranking -->
+      <div class="panel-card kw-panel hidden" id="kw-panel" aria-live="polite"></div>
 
       <!-- View Tabs -->
       <div class="toolbar">
@@ -877,6 +897,8 @@
     let searching = false;
     let resultAt = null; // 결과를 YouTube에서 가져온 시각
     let lastSearch = null; // 마지막 키워드 검색 조건 { q, days, sortBy, limitPerType }
+    const KEYWORD_STEP = 20;
+    let keywordRank = null; // 열려 있는 키워드 순위 { region, keywords, videoCount, fetched_at, shown }
     let activeTrend = null; // 버튼으로 뽑은 결과를 보는 중이면 { type, region }
     let trendRegion = localStorage.getItem(REGION_STORAGE_KEY) === "US" ? "US" : "KR";
     let baselineLoading = false;
@@ -924,6 +946,8 @@
       hasSearched = false;
       activeTrend = null;
       lastSearch = null;
+      keywordRank = null;
+      renderKeywords();
       setStatus(message);
       document.getElementById("app-section").classList.add("hidden");
       document.getElementById("logout-btn").classList.add("hidden");
@@ -1754,7 +1778,7 @@
         searching = busy;
         btn.disabled = busy;
         btn.textContent = busy ? "검색 중..." : "검색";
-        document.querySelectorAll("[data-trend], [data-region], #refresh-btn").forEach((b) => { b.disabled = busy; });
+        document.querySelectorAll("[data-trend], [data-region], #refresh-btn, #keyword-btn, #kw-panel button").forEach((b) => { b.disabled = busy; });
       };
       setBusy(true);
       try {
@@ -1781,9 +1805,92 @@
       });
     }
 
+    /* Keyword Ranking: 서버가 한 번에 최대 100위까지 주고, 버튼을 누를 때마다 20개씩 더 보여 줍니다. */
+    async function loadKeywords(refresh = "") {
+      const region = trendRegion;
+      const panel = document.getElementById("kw-panel");
+      panel.classList.remove("hidden");
+      panel.innerHTML = `<div class="empty-box">인기 영상에서 키워드를 모으는 중...</div>`;
+      try {
+        const data = await callApi(`/api/keywords?region=${region}${refresh ? `&refresh=${refresh}` : ""}`);
+        if (!idToken) return; // 불러오는 동안 로그아웃한 경우
+        recordSearches(data.searches || 0);
+        keywordRank = { ...data, region, shown: KEYWORD_STEP };
+      } catch (err) {
+        if (err.status === 401 || err.status === 403) {
+          setLoggedOutUI("세션이 만료되었거나 권한이 없습니다. 다시 로그인해 주세요.");
+          renderSignInButton();
+          return;
+        }
+        alert(err.status ? err.message : "서버에 연결하지 못했습니다. 잠시 후 다시 시도해 주세요.");
+        if (keywordRank && keywordRank.region !== region) keywordRank = null;
+      }
+      renderKeywords();
+    }
+
+    function renderKeywords() {
+      const panel = document.getElementById("kw-panel");
+      const btn = document.getElementById("keyword-btn");
+      panel.classList.toggle("hidden", !keywordRank);
+      btn.classList.toggle("active", Boolean(keywordRank));
+      btn.setAttribute("aria-pressed", String(Boolean(keywordRank)));
+      if (!keywordRank) {
+        panel.innerHTML = "";
+        return;
+      }
+      const { region, keywords, videoCount, fetched_at, shown } = keywordRank;
+      const time = new Date(fetched_at).toLocaleTimeString("ko-KR", { hour: "numeric", minute: "2-digit" });
+      const next = Math.min(shown + KEYWORD_STEP, keywords.length);
+      panel.innerHTML = `
+        <div class="kw-head">
+          <div>
+            <h2>키워드 순위 · ${region === "KR" ? "국내" : "해외"}</h2>
+            <div class="card-meta">최근 3일 인기 영상 ${videoCount}개의 제목과 태그에 많이 나온 말 · ${time} 기준<br />키워드를 누르면 바로 검색합니다. (검색 2회)</div>
+          </div>
+          <div class="toolbar-right">
+            <button type="button" class="refresh-btn" data-kw-fresh>🔄 새로 모으기 <small>검색 3회</small></button>
+            <button type="button" class="refresh-btn" data-kw-close>닫기</button>
+          </div>
+        </div>
+        ${keywords.length ? `<ol class="kw-list">${keywords.slice(0, shown).map((k, i) => `
+          <li><button type="button" class="kw-item" data-kw="${escapeHtml(k.word)}">
+            <span class="kw-rank ${i < 3 ? "top" : ""}">${i + 1}</span>
+            <span><strong>${escapeHtml(k.word)}</strong><small>영상 ${k.count}개 · 조회수 ${fmtCount(k.views)}</small></span>
+          </button></li>`).join("")}</ol>` : `<div class="empty-box">뽑을 만한 키워드가 없습니다. 잠시 후 다시 시도해 주세요.</div>`}
+        ${next > shown ? `<button type="button" class="primary kw-more" data-kw-more>다음 ${next - shown}개 보기 (${shown + 1}~${next}위)</button>`
+          : keywords.length ? `<div class="card-meta kw-end">${keywords.length}위까지 모두 보여 드렸습니다.</div>` : ""}
+      `;
+    }
+
+    document.getElementById("keyword-btn").addEventListener("click", () => runExclusive(() => loadKeywords()));
+
+    document.getElementById("kw-panel").addEventListener("click", async (e) => {
+      if (searching) return;
+      const word = e.target.closest("[data-kw]");
+      if (word) {
+        document.getElementById("keyword").value = word.dataset.kw;
+        document.querySelector(".toolbar").scrollIntoView({ behavior: "smooth" });
+        runSearch();
+      } else if (e.target.closest("[data-kw-more]")) {
+        const from = keywordRank.shown;
+        keywordRank.shown += KEYWORD_STEP;
+        renderKeywords();
+        document.querySelectorAll("[data-kw]")[from]?.focus({ preventScroll: true });
+      } else if (e.target.closest("[data-kw-fresh]")) {
+        runExclusive(() => loadKeywords("fresh"));
+      } else if (e.target.closest("[data-kw-close]")) {
+        keywordRank = null;
+        renderKeywords();
+      }
+    });
+
     // refresh: "" 처음 보기, "cache" 저장된 결과 다시 보기, "fresh" 새로 가져오기
     async function loadTrend(type, refresh = "") {
-      const region = trendRegion;
+      const region = refresh ? activeTrend.region : trendRegion; // 새로고침은 보고 있던 지역 그대로
+      if (!refresh) {
+        keywordRank = null;
+        renderKeywords();
+      }
       if (!refresh && (currentView === "favorites" || currentView === "trending")) currentView = "all";
       selectedId = "";
       renderResults();
@@ -1837,7 +1944,9 @@
         trendRegion = btn.dataset.region;
         localStorage.setItem(REGION_STORAGE_KEY, trendRegion);
         renderTrendButtons();
-        if (activeTrend) runExclusive(() => loadTrend(activeTrend.type));
+        // 키워드 순위가 열려 있으면 그것만 바꿉니다. (검색 횟수 절약)
+        if (keywordRank) runExclusive(() => loadKeywords());
+        else if (activeTrend) runExclusive(() => loadTrend(activeTrend.type));
       });
     });
 
